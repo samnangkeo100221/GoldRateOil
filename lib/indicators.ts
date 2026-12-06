@@ -30,6 +30,12 @@ export interface NewsItem {
   scope: string;
   tag: string;
   title: string;
+  originalTitle?: string;
+  source?: string;
+  pubDate?: string;
+  link?: string;
+  impact?: 'UP' | 'DOWN' | 'NEUTRAL';
+  impactNoteKm?: string;
 }
 
 export interface MarketState {

@@ -24,12 +24,17 @@ import {
   LogOut,
   Clock,
   Languages,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  Newspaper,
 } from 'lucide-react';
 import {
   useMarketAccess,
   AccessControlPanel,
   SharedMarketOverride,
 } from '@/components/AccessControlPanel';
+import AdminAuthGuard from '@/components/AdminAuthGuard';
 import FirestoreHistoryPanel from '@/components/FirestoreHistoryPanel';
 import {
   MarketFeedCurrentDoc,
@@ -67,9 +72,522 @@ interface ToastMessage {
   type: 'info' | 'success' | 'warn';
 }
 
+interface MarketSessionComputed {
+  ictClock: string;
+  ictDayName: string;
+  intlTitle: string;
+  intlStatus: 'OPEN' | 'BREAK' | 'CLOSED';
+  intlBadgeText: string;
+  activeSessionLabel: string;
+  scheduleSummary: string;
+  breakSummary: string;
+  primaryCountdownLabel: string;
+  primaryCountdownStr: string;
+  reopenCountdownLabel: string;
+  reopenCountdownStr: string;
+  reopenAtText: string;
+  progressPct: number;
+  localTitle: string;
+  localStatus: 'OPEN' | 'CLOSED';
+  localBadgeText: string;
+  localScheduleText: string;
+  localCountdownLabel: string;
+  localCountdownStr: string;
+}
+
+function formatCountdownTimer(totalSeconds: number, lang: 'km' | 'en'): string {
+  const safeSec = Math.max(0, Math.floor(totalSeconds));
+  const days = Math.floor(safeSec / 86400);
+  const hours = Math.floor((safeSec % 86400) / 3600);
+  const minutes = Math.floor((safeSec % 3600) / 60);
+  const seconds = safeSec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (days > 0) {
+    return lang === 'en'
+      ? `${days}d ${pad(hours)}h : ${pad(minutes)}m : ${pad(seconds)}s`
+      : `${days}ថ្ងៃ ${pad(hours)}ម៉ : ${pad(minutes)}នា : ${pad(seconds)}វិ`;
+  }
+  return lang === 'en'
+    ? `${pad(hours)}h : ${pad(minutes)}m : ${pad(seconds)}s`
+    : `${pad(hours)}ម៉ : ${pad(minutes)}នា : ${pad(seconds)}វិ`;
+}
+
+function computeAssetMarketSession(
+  page: 'forex' | 'gold' | 'fuel',
+  nowMs: number,
+  lang: 'km' | 'en'
+): MarketSessionComputed {
+  const t = (km: string, en: string) => (lang === 'en' ? en : km);
+  // Shift epoch by +7 hours to inspect exact Cambodia time (ICT / UTC+7) using UTC getters
+  const ictDate = new Date(nowMs + 7 * 3600 * 1000);
+  const ictDay = ictDate.getUTCDay(); // 0 = Sun .. 6 = Sat
+  const ictHour = ictDate.getUTCHours();
+  const ictMin = ictDate.getUTCMinutes();
+  const ictSec = ictDate.getUTCSeconds();
+  const secOfDay = ictHour * 3600 + ictMin * 60 + ictSec;
+  const secOfWeek = ictDay * 86400 + secOfDay;
+
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const ictClock = `${pad(ictHour)}:${pad(ictMin)}:${pad(ictSec)} ICT (UTC+7)`;
+  const kmDays = [
+    'ថ្ងៃអាទិត្យ',
+    'ថ្ងៃចន្ទ',
+    'ថ្ងៃអង្គារ',
+    'ថ្ងៃពុធ',
+    'ថ្ងៃព្រហស្បតិ៍',
+    'ថ្ងៃសុក្រ',
+    'ថ្ងៃសៅរ៍',
+  ];
+  const enDays = [
+    'Sunday',
+    'Monday',
+    'Tuesday',
+    'Wednesday',
+    'Thursday',
+    'Friday',
+    'Saturday',
+  ];
+  const ictDayName = lang === 'en' ? enDays[ictDay] : kmDays[ictDay];
+
+  // Determine current global trading session window in Cambodia time
+  let globalWindow = '';
+  if (ictHour >= 4 && ictHour < 7) {
+    globalWindow = t(
+      'វគ្គស៊ីដនី (Sydney Session · 04:00–07:00)',
+      'Sydney Session (04:00–07:00 ICT)'
+    );
+  } else if (ictHour >= 7 && ictHour < 14) {
+    globalWindow = t(
+      'វគ្គអាស៊ី (Tokyo / Singapore · 07:00–14:00)',
+      'Asian Session (Tokyo/SG 07:00–14:00 ICT)'
+    );
+  } else if (ictHour >= 14 && ictHour < 19) {
+    globalWindow = t(
+      'វគ្គអឺរ៉ុប (London Session · 14:00–19:00)',
+      'London Session (14:00–19:00 ICT)'
+    );
+  } else if (ictHour >= 19 && ictHour <= 23) {
+    globalWindow = t(
+      'វគ្គត្រួតគ្នា London–New York (19:00–00:00 · សកម្មបំផុត)',
+      'London–NY Overlap (19:00–00:00 ICT · Peak Liquidity)'
+    );
+  } else {
+    globalWindow = t(
+      'វគ្គអាមេរិក (New York Session · 00:00–04:00)',
+      'New York Late Session (00:00–04:00 ICT)'
+    );
+  }
+
+  if (page === 'forex') {
+    // Forex 24/5: Opens Monday 04:00 ICT (100800) to Saturday 04:00 ICT (532800)
+    const weekOpenSec = 1 * 86400 + 4 * 3600; // 100800
+    const weekCloseSec = 6 * 86400 + 4 * 3600; // 532800
+    const isWeekendClosed =
+      secOfWeek < weekOpenSec || secOfWeek >= weekCloseSec;
+    const isDailyRollover =
+      !isWeekendClosed && ictDay >= 2 && ictDay <= 5 && ictHour === 4;
+
+    let intlStatus: 'OPEN' | 'BREAK' | 'CLOSED' = 'OPEN';
+    let intlBadgeText = t(
+      'កំពុងបើកដំណើរការ (MARKET OPEN 24/5)',
+      'MARKET OPEN (24/5)'
+    );
+    let activeSessionLabel = globalWindow;
+    let primaryCountdownLabel = t(
+      'រាប់ថយក្រោយដល់ម៉ោងបិទផ្សារចុងសប្ដាហ៍៖',
+      'Weekend Close In:'
+    );
+    let primarySec = 0;
+    let reopenCountdownLabel = t(
+      'រាប់ថយក្រោយប្ដូរវគ្គប្រចាំថ្ងៃ (04:00 ព្រឹក)៖',
+      'Next Daily Rollover (04:00 AM):'
+    );
+    let reopenSec = 0;
+    let reopenAtText = t(
+      'បើកបន្តឥតឈប់រហូតដល់ថ្ងៃសៅរ៍ ម៉ោង 04:00 ព្រឹក',
+      'Continuous 24/5 trading until Sat 04:00 AM ICT'
+    );
+    let progressPct = 0;
+
+    if (isWeekendClosed) {
+      intlStatus = 'CLOSED';
+      intlBadgeText = t(
+        'បិទឈប់សម្រាកចុងសប្ដាហ៍ (WEEKEND CLOSED)',
+        'WEEKEND CLOSED'
+      );
+      activeSessionLabel = t(
+        'ផ្សារប្ដូរប្រាក់អន្តរជាតិសម្រាកចុងសប្ដាហ៍ (សៅរ៍ 04:00 – ចន្ទ 04:00)',
+        'Global Forex Closed for Weekend (Sat 04:00 – Mon 04:00 ICT)'
+      );
+      const secUntilOpen =
+        secOfWeek >= weekCloseSec
+          ? 604800 - secOfWeek + weekOpenSec
+          : weekOpenSec - secOfWeek;
+      primaryCountdownLabel = t(
+        'រាប់ថយក្រោយផ្សារនឹងបើកវិញ៖',
+        'Market Reopens In:'
+      );
+      primarySec = secUntilOpen;
+      reopenCountdownLabel = t(
+        'រយៈពេលនៅសល់មុនផ្សារបើកវគ្គស៊ីដនី៖',
+        'Sydney Open Countdown:'
+      );
+      reopenSec = secUntilOpen;
+      reopenAtText = t(
+        'បើកដំណើរការវិញ៖ ថ្ងៃចន្ទ ម៉ោង 04:00 ព្រឹក (ម៉ោងកម្ពុជា)',
+        'Reopens: Monday 04:00 AM ICT'
+      );
+      const totalWeekendSec = 48 * 3600;
+      progressPct = Math.min(
+        100,
+        Math.max(0, ((totalWeekendSec - secUntilOpen) / totalWeekendSec) * 100)
+      );
+    } else {
+      const secUntilWeekClose = weekCloseSec - secOfWeek;
+      const secUntilNext04 =
+        secOfDay < 14400 ? 14400 - secOfDay : 86400 - secOfDay + 14400;
+      if (isDailyRollover) {
+        intlStatus = 'BREAK';
+        intlBadgeText = t(
+          'ម៉ោងប្ដូរថ្ងៃធនាគារ (NY Close / Rollover 04:00–05:00)',
+          'Daily Bank Rollover (04:00–05:00 ICT)'
+        );
+        const secTo05 = 18000 - secOfDay;
+        primaryCountdownLabel = t(
+          'រាប់ថយក្រោយផ្សារពេញលេញបើកវិញ (05:00 ព្រឹក)៖',
+          'Full Liquidity Reopens In:'
+        );
+        primarySec = secTo05;
+        reopenCountdownLabel = t(
+          'រាប់ថយក្រោយដល់បិទចុងសប្ដាហ៍៖',
+          'Weekend Close In:'
+        );
+        reopenSec = secUntilWeekClose;
+        reopenAtText = t(
+          'បញ្ចប់ម៉ោង Rollover នៅម៉ោង 05:00 ព្រឹកថ្ងៃនេះ',
+          'Rollover ends at 05:00 AM ICT today'
+        );
+        progressPct = ((3600 - secTo05) / 3600) * 100;
+      } else {
+        primarySec = secUntilWeekClose;
+        reopenSec = secUntilNext04;
+        const totalWeekOpenSec = 5 * 86400;
+        progressPct = Math.min(
+          100,
+          Math.max(
+            0,
+            ((secOfWeek - weekOpenSec) / totalWeekOpenSec) * 100
+          )
+        );
+      }
+    }
+
+    // Local Cambodia: ACLEDA Bank Counter (Mon–Fri 08:00–16:00 ICT)
+    const isWeekday = ictDay >= 1 && ictDay <= 5;
+    const isBankCounterOpen =
+      isWeekday && secOfDay >= 8 * 3600 && secOfDay < 16 * 3600;
+    let localCountdownSec = 0;
+    if (isBankCounterOpen) {
+      localCountdownSec = 16 * 3600 - secOfDay;
+    } else {
+      // Calculate seconds until next Mon–Fri 08:00 ICT
+      let daysAhead = 0;
+      if (isWeekday && secOfDay < 8 * 3600) {
+        daysAhead = 0;
+      } else if (ictDay === 5 && secOfDay >= 16 * 3600) {
+        daysAhead = 3; // Fri evening -> Mon
+      } else if (ictDay === 6) {
+        daysAhead = 2; // Sat -> Mon
+      } else if (ictDay === 0) {
+        daysAhead = 1; // Sun -> Mon
+      } else {
+        daysAhead = 1; // Mon-Thu evening -> next morning
+      }
+      localCountdownSec = daysAhead * 86400 + 8 * 3600 - secOfDay;
+    }
+
+    return {
+      ictClock,
+      ictDayName,
+      intlTitle: t(
+        'ទីផ្សារប្ដូរប្រាក់អន្តរជាតិ (Global Forex USD/KHR)',
+        'Global Forex Market (USD/KHR)'
+      ),
+      intlStatus,
+      intlBadgeText,
+      activeSessionLabel,
+      scheduleSummary: t(
+        'បើក៖ ចន្ទ 04:00 ព្រឹក – សៅរ៍ 04:00 ព្រឹក (24/5)',
+        'Open: Mon 04:00 AM – Sat 04:00 AM ICT (24/5)'
+      ),
+      breakSummary: t(
+        'ប្ដូរវគ្គប្រចាំថ្ងៃ៖ 04:00–05:00 ព្រឹក · ឈប់សម្រាក៖ សៅរ៍–អាទិត្យ',
+        'Rollover: 04:00–05:00 AM · Closed: Weekend'
+      ),
+      primaryCountdownLabel,
+      primaryCountdownStr: formatCountdownTimer(primarySec, lang),
+      reopenCountdownLabel,
+      reopenCountdownStr: formatCountdownTimer(reopenSec, lang),
+      reopenAtText,
+      progressPct,
+      localTitle: t(
+        'បញ្ជរធនាគារ អេស៊ីលីដា & ផ្សារប្ដូរប្រាក់ក្នុងស្រុក',
+        'ACLEDA Bank Counter & Local Exchange'
+      ),
+      localStatus: isBankCounterOpen ? 'OPEN' : 'CLOSED',
+      localBadgeText: isBankCounterOpen
+        ? t('បញ្ជរកំពុងបើក (OPEN)', 'COUNTER OPEN')
+        : t('បញ្ជរសម្រាក (អេបបើក 24/7)', 'COUNTER CLOSED (App 24/7)'),
+      localScheduleText: t(
+        'ម៉ោងធ្វើការបញ្ជរ៖ ចន្ទ–សុក្រ 08:00 ព្រឹក – 04:00 រសៀល',
+        'Counter Hours: Mon–Fri 08:00 AM – 04:00 PM ICT'
+      ),
+      localCountdownLabel: isBankCounterOpen
+        ? t('រាប់ថយក្រោយដល់ម៉ោងបិទបញ្ជរ៖', 'Counter Closes In:')
+        : t('រាប់ថយក្រោយបញ្ជរធនាគារបើកវិញ៖', 'Counter Reopens In:'),
+      localCountdownStr: formatCountdownTimer(localCountdownSec, lang),
+    };
+  }
+
+  // Shared international schedule for Spot Gold (XAU/USD, COMEX) and Crude Oil (ICE Brent / NYMEX WTI):
+  // Weekly Open: Monday 05:00 ICT (104400) to Saturday 04:00 ICT (532800)
+  // Daily 1-Hour Maintenance Break: Tue–Fri 04:00–05:00 ICT (ictDay 2..5, ictHour === 4)
+  const weekOpenSec = 1 * 86400 + 5 * 3600; // 104400 (Mon 05:00 ICT)
+  const weekCloseSec = 6 * 86400 + 4 * 3600; // 532800 (Sat 04:00 ICT)
+  const isWeekendClosed = secOfWeek < weekOpenSec || secOfWeek >= weekCloseSec;
+  const isDailyBreak =
+    !isWeekendClosed && ictDay >= 2 && ictDay <= 5 && ictHour === 4;
+
+  let intlStatus: 'OPEN' | 'BREAK' | 'CLOSED' = 'OPEN';
+  let intlBadgeText = t(
+    'កំពុងបើកដំណើរការ (MARKET OPEN)',
+    'MARKET OPEN'
+  );
+  let activeSessionLabel = globalWindow;
+  let primaryCountdownLabel = '';
+  let primarySec = 0;
+  let reopenCountdownLabel = '';
+  let reopenSec = 0;
+  let reopenAtText = '';
+  let progressPct = 0;
+
+  if (isWeekendClosed) {
+    intlStatus = 'CLOSED';
+    intlBadgeText = t(
+      'បិទឈប់សម្រាកចុងសប្ដាហ៍ (WEEKEND CLOSED)',
+      'WEEKEND CLOSED'
+    );
+    activeSessionLabel = t(
+      'ផ្សារអន្តរជាតិបិទឈប់សម្រាកចុងសប្ដាហ៍ (សៅរ៍ 04:00 – ចន្ទ 05:00)',
+      'International Market Closed for Weekend (Sat 04:00 – Mon 05:00 ICT)'
+    );
+    const secUntilOpen =
+      secOfWeek >= weekCloseSec
+        ? 604800 - secOfWeek + weekOpenSec
+        : weekOpenSec - secOfWeek;
+    primaryCountdownLabel = t(
+      'រាប់ថយក្រោយផ្សារនឹងបើកវិញ៖',
+      'Market Reopens In:'
+    );
+    primarySec = secUntilOpen;
+    reopenCountdownLabel = t(
+      'រាប់ថយក្រោយបើកវគ្គអាស៊ី (ថ្ងៃចន្ទ 05:00 ព្រឹក)៖',
+      'Monday 05:00 AM Reopen:'
+    );
+    reopenSec = secUntilOpen;
+    reopenAtText = t(
+      'បើកដំណើរការវិញ៖ ថ្ងៃចន្ទ ម៉ោង 05:00 ព្រឹក (ម៉ោងកម្ពុជា)',
+      'Reopens: Monday 05:00 AM ICT'
+    );
+    const totalWeekendSec = 49 * 3600;
+    progressPct = Math.min(
+      100,
+      Math.max(0, ((totalWeekendSec - secUntilOpen) / totalWeekendSec) * 100)
+    );
+  } else if (isDailyBreak) {
+    intlStatus = 'BREAK';
+    intlBadgeText = t(
+      'បិទសម្រាកប្រចាំថ្ងៃ ១ ម៉ោង (DAILY BREAK 04:00–05:00)',
+      'DAILY 1H MAINTENANCE BREAK'
+    );
+    activeSessionLabel = t(
+      'ផ្អាកសម្រាកប្រចាំថ្ងៃ ៦០ នាទី (ចន្លោះម៉ោង 04:00 – 05:00 ព្រឹក)',
+      'Daily 60-min Maintenance Break (04:00 – 05:00 AM ICT)'
+    );
+    const secUntilReopen = 5 * 3600 - secOfDay;
+    primaryCountdownLabel = t(
+      'រាប់ថយក្រោយផ្សារនឹងបើកវិញ៖',
+      'Market Reopens In:'
+    );
+    primarySec = secUntilReopen;
+    reopenCountdownLabel = t(
+      'ផ្សារបើកដំណើរការវិញនៅម៉ោង 05:00 ព្រឹកក្នុងរយៈពេល៖',
+      'Reopens at 05:00 AM In:'
+    );
+    reopenSec = secUntilReopen;
+    reopenAtText = t(
+      'បើកដំណើរការវិញ៖ ថ្ងៃនេះ ម៉ោង 05:00 ព្រឹក (ម៉ោងកម្ពុជា)',
+      'Reopens: Today at 05:00 AM ICT'
+    );
+    progressPct = Math.min(
+      100,
+      Math.max(0, ((3600 - secUntilReopen) / 3600) * 100)
+    );
+  } else {
+    // Market is OPEN (between 05:00 ICT and next day's 04:00 ICT)
+    const secUntilNext04 =
+      secOfDay < 14400 ? 14400 - secOfDay : 86400 - secOfDay + 14400;
+    const isFridaySessionClosingForWeekend =
+      (ictDay === 5 && ictHour >= 5) || (ictDay === 6 && ictHour < 4);
+
+    primaryCountdownLabel = isFridaySessionClosingForWeekend
+      ? t('រាប់ថយក្រោយដល់ម៉ោងបិទផ្សារចុងសប្ដាហ៍ (04:00 ព្រឹក)៖', 'Weekend Close In:')
+      : t('រាប់ថយក្រោយដល់ម៉ោងបិទសម្រាកប្រចាំថ្ងៃ (04:00 ព្រឹក)៖', 'Daily Break In:');
+    primarySec = secUntilNext04;
+
+    // Countdown until the market reopens AFTER that upcoming break/weekend
+    const secUntilNextReopen = isFridaySessionClosingForWeekend
+      ? secUntilNext04 + 49 * 3600
+      : secUntilNext04 + 3600;
+    reopenCountdownLabel = isFridaySessionClosingForWeekend
+      ? t('រាប់ថយក្រោយផ្សារបើកវិញថ្ងៃចន្ទ (05:00 ព្រឹក)៖', 'Mon 05:00 AM Reopen In:')
+      : t('រាប់ថយក្រោយផ្សារបើកវគ្គថ្មីវិញ (05:00 ព្រឹក)៖', 'Next Session Reopens In:');
+    reopenSec = secUntilNextReopen;
+    reopenAtText = isFridaySessionClosingForWeekend
+      ? t(
+          'បិទចុងសប្ដាហ៍នៅម៉ោង 04:00 ព្រឹកថ្ងៃសៅរ៍ និងបើកវិញថ្ងៃចន្ទ 05:00 ព្រឹក',
+          'Closes Sat 04:00 AM & reopens Mon 05:00 AM ICT'
+        )
+      : t(
+          'សម្រាកប្រចាំថ្ងៃ 04:00–05:00 ព្រឹក រួចបើកដំណើរការវិញភ្លាមនៅម៉ោង 05:00 ព្រឹក',
+          'Daily break 04:00–05:00 AM, reopens immediately at 05:00 AM ICT'
+        );
+    const totalDailyOpenSec = 23 * 3600;
+    const elapsedDailySec = totalDailyOpenSec - secUntilNext04;
+    progressPct = Math.min(
+      100,
+      Math.max(0, (elapsedDailySec / totalDailyOpenSec) * 100)
+    );
+  }
+
+  if (page === 'gold') {
+    // Local Cambodia Gold Shops: Daily 07:30 AM – 05:30 PM ICT (27000 .. 63000)
+    const openSec = 7 * 3600 + 30 * 60; // 07:30
+    const closeSec = 17 * 3600 + 30 * 60; // 17:30
+    const isShopOpen = secOfDay >= openSec && secOfDay < closeSec;
+    const localSec = isShopOpen
+      ? closeSec - secOfDay
+      : secOfDay < openSec
+        ? openSec - secOfDay
+        : 86400 - secOfDay + openSec;
+
+    return {
+      ictClock,
+      ictDayName,
+      intlTitle: t(
+        'ទីផ្សារមាសអន្តរជាតិ (Spot Gold XAU/USD & COMEX)',
+        'International Spot Gold (XAU/USD & COMEX)'
+      ),
+      intlStatus,
+      intlBadgeText,
+      activeSessionLabel,
+      scheduleSummary: t(
+        'បើក៖ ចន្ទ 05:00 ព្រឹក – សៅរ៍ 04:00 ព្រឹក (23ម៉ោង/ថ្ងៃ)',
+        'Open: Mon 05:00 AM – Sat 04:00 AM ICT (23h/day)'
+      ),
+      breakSummary: t(
+        'សម្រាកប្រចាំថ្ងៃ៖ 04:00–05:00 ព្រឹក (១ ម៉ោង) · បិទចុងសប្ដាហ៍៖ សៅរ៍–អាទិត្យ',
+        'Daily Break: 04:00–05:00 AM (1h) · Closed: Weekend'
+      ),
+      primaryCountdownLabel,
+      primaryCountdownStr: formatCountdownTimer(primarySec, lang),
+      reopenCountdownLabel,
+      reopenCountdownStr: formatCountdownTimer(reopenSec, lang),
+      reopenAtText,
+      progressPct,
+      localTitle: t(
+        'ហាងមាសក្នុងស្រុកកម្ពុជា (តម្លៃតម្លឹង និងជី)',
+        'Cambodia Local Gold Shops (Tael & Chi)'
+      ),
+      localStatus: isShopOpen ? 'OPEN' : 'CLOSED',
+      localBadgeText: isShopOpen
+        ? t('ហាងមាសកំពុងបើក (OPEN)', 'SHOPS OPEN')
+        : t('ហាងមាសបិទសម្រាកពេលយប់ (CLOSED)', 'SHOPS CLOSED'),
+      localScheduleText: t(
+        'ម៉ោងបើកហាងមាសក្នុងស្រុក៖ រៀងរាល់ថ្ងៃ 07:30 ព្រឹក – 05:30 ល្ងាច',
+        'Local Gold Shop Hours: Daily 07:30 AM – 05:30 PM ICT'
+      ),
+      localCountdownLabel: isShopOpen
+        ? t('រាប់ថយក្រោយដល់ម៉ោងបិទហាងមាស៖', 'Local Shops Close In:')
+        : t('រាប់ថយក្រោយហាងមាសក្នុងស្រុកបើកវិញ៖', 'Local Shops Reopen In:'),
+      localCountdownStr: formatCountdownTimer(localSec, lang),
+    };
+  }
+
+  // Fuel page: Local Cambodia retail stations open 24/7; Ministry of Commerce updates official prices on 1st, 11th, 21st of each month
+  const ictYear = ictDate.getUTCFullYear();
+  const ictMonth = ictDate.getUTCMonth();
+  const ictDayOfMonth = ictDate.getUTCDate();
+  let nextReleaseUtcMs = 0;
+  if (ictDayOfMonth < 11) {
+    nextReleaseUtcMs = Date.UTC(ictYear, ictMonth, 11, 0, 0, 0) - 7 * 3600 * 1000;
+  } else if (ictDayOfMonth < 21) {
+    nextReleaseUtcMs = Date.UTC(ictYear, ictMonth, 21, 0, 0, 0) - 7 * 3600 * 1000;
+  } else {
+    nextReleaseUtcMs =
+      Date.UTC(ictYear, ictMonth + 1, 1, 0, 0, 0) - 7 * 3600 * 1000;
+  }
+  const secUntilMoCUpdate = Math.max(
+    0,
+    Math.floor((nextReleaseUtcMs - nowMs) / 1000)
+  );
+
+  return {
+    ictClock,
+    ictDayName,
+    intlTitle: t(
+      'ទីផ្សារប្រេងឆៅអន្តរជាតិ (ICE Brent & NYMEX WTI Futures)',
+      'International Crude Oil (ICE Brent & NYMEX WTI)'
+    ),
+    intlStatus,
+    intlBadgeText,
+    activeSessionLabel,
+    scheduleSummary: t(
+      'បើក៖ ចន្ទ 05:00 ព្រឹក – សៅរ៍ 04:00 ព្រឹក (23ម៉ោង/ថ្ងៃ)',
+      'Open: Mon 05:00 AM – Sat 04:00 AM ICT (23h/day)'
+    ),
+    breakSummary: t(
+      'សម្រាកប្រចាំថ្ងៃ៖ 04:00–05:00 ព្រឹក (១ ម៉ោង) · បិទចុងសប្ដាហ៍៖ សៅរ៍–អាទិត្យ',
+      'Daily Break: 04:00–05:00 AM (1h) · Closed: Weekend'
+    ),
+    primaryCountdownLabel,
+    primaryCountdownStr: formatCountdownTimer(primarySec, lang),
+    reopenCountdownLabel,
+    reopenCountdownStr: formatCountdownTimer(reopenSec, lang),
+    reopenAtText,
+    progressPct,
+    localTitle: t(
+      'ស្ថានីយប្រេងឥន្ធនៈកម្ពុជា & ប្រកាសក្រសួងពាណិជ្ជកម្ម',
+      'Cambodia Fuel Stations & Ministry of Commerce Cycle'
+    ),
+    localStatus: 'OPEN',
+    localBadgeText: t('ស្ថានីយបើកលក់ 24/7 (OPEN)', 'STATIONS OPEN 24/7'),
+    localScheduleText: t(
+      'ក្រសួងពាណិជ្ជកម្មកំណត់តម្លៃថ្មីរៀងរាល់ ១០ ថ្ងៃម្ដង (ថ្ងៃទី ១, ១១, និង ២១)',
+      'MoC Retail Price Cycle: Updated every 10 days (1st, 11th, 21st)'
+    ),
+    localCountdownLabel: t(
+      'រាប់ថយក្រោយដល់ថ្ងៃប្រកាសតម្លៃប្រេងថ្មីរបស់ក្រសួង៖',
+      'Next MoC Official Price Update In:'
+    ),
+    localCountdownStr: formatCountdownTimer(secUntilMoCUpdate, lang),
+  };
+}
+
 export default function MarketDashboard() {
   const [state, setState] = useState<MarketState>(DEFAULT_MARKET_STATE);
   const [hydrated, setHydrated] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(0);
   const [isDark, setIsDark] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [apiStatusText, setApiStatusText] = useState(
@@ -93,6 +611,11 @@ export default function MarketDashboard() {
   const [latestFirestoreFeed, setLatestFirestoreFeed] =
     useState<MarketFeedCurrentDoc | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [showMarketScheduleCards, setShowMarketScheduleCards] = useState(false);
+  const [isLoadingNews, setIsLoadingNews] = useState(false);
+  const [newsFilterTag, setNewsFilterTag] = useState<
+    'ALL' | 'អត្រាប្តូរប្រាក់' | 'មាស XAU' | 'ប្រេងឥន្ធនៈ'
+  >('ALL');
 
   // Data feed diagnostics from /api/market-data
   const [diagnostics, setDiagnostics] = useState<Record<string, FeedDiag>>({
@@ -447,6 +970,7 @@ export default function MarketDashboard() {
       } catch {
         // ignore
       }
+      setNowMs(Date.now());
       setHydrated(true);
       fetchLiveMarketData();
     }, 0);
@@ -467,6 +991,23 @@ export default function MarketDashboard() {
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, [updateState]);
+
+  // Live 1-second clock for Market Open/Break/Close & Reopen Countdowns
+  useEffect(() => {
+    const tick = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(tick);
+  }, []);
+
+  // Automatically hide the Market Open/Close schedule cards after 8 seconds if expanded
+  useEffect(() => {
+    if (!showMarketScheduleCards) return;
+    const hideTimer = setTimeout(() => {
+      setShowMarketScheduleCards(false);
+    }, 8000);
+    return () => clearTimeout(hideTimer);
+  }, [showMarketScheduleCards]);
 
   // Auto-Refresh 60s countdown
   useEffect(() => {
@@ -585,6 +1126,7 @@ export default function MarketDashboard() {
 
   const handleSelectPage = (page: MarketState['activePage']) => {
     window.location.hash = `#/${page}`;
+    setShowMarketScheduleCards(false);
     updateState((prev) => ({...prev, activePage: page}));
   };
 
@@ -616,72 +1158,50 @@ export default function MarketDashboard() {
     });
   };
 
-  const handleReloadNews = useCallback(async () => {
-    showToast('កំពុងទាញ និងបកប្រែព័ត៌មានសេដ្ឋកិច្ចផ្ទាល់...', 'info');
-    const collected: MarketState['newsItems'] = [];
-    const feeds = [
-      {
-        scope: 'ក្នុងស្រុក (កម្ពុជា)',
-        url: 'https://news.google.com/rss/search?q=Cambodia+(gold+OR+fuel+OR+exchange+rate+OR+riel)&hl=en-US&gl=KH&ceid=KH:en',
-      },
-      {
-        scope: 'អន្តរជាតិ',
-        url: 'https://news.google.com/rss/search?q=gold+price+OR+oil+price+OR+federal+reserve+USD&hl=en-US&gl=US&ceid=US:en',
-      },
-    ];
-
-    const translateToKhmer = async (text: string) => {
-      try {
-        const url =
-          'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=km&dt=t&q=' +
-          encodeURIComponent(text);
-        const tr = await fetch(url);
-        if (tr.ok) {
-          const arr = await tr.json();
-          if (Array.isArray(arr) && Array.isArray(arr[0])) {
-            return arr[0].map((p: [string]) => p[0]).join('');
-          }
-        }
-      } catch {
-        // ignore
-      }
-      return text;
-    };
-
-    for (const f of feeds) {
-      try {
-        const r = await fetch(
-          'https://api.rss2json.com/v1/api.json?rss_url=' +
-            encodeURIComponent(f.url)
+  const handleReloadNews = useCallback(
+    async (silent = false) => {
+      setIsLoadingNews(true);
+      if (!silent) {
+        showToast(
+          'កំពុងទាញ និងបកប្រែព័ត៌មានសេដ្ឋកិច្ចផ្ទាល់ជាភាសាខ្មែរ...',
+          'info'
         );
-        if (r.ok) {
-          const j = await r.json();
-          if (j && Array.isArray(j.items)) {
-            for (const it of j.items.slice(0, 2)) {
-              const rawTitle = String(it.title || '').split(' - ')[0];
-              const l = rawTitle.toLowerCase();
-              const tag = /(oil|brent|opec|fuel|gasoline|diesel)/.test(l)
-                ? 'ប្រេងឥន្ធនៈ'
-                : /(gold|xau)/.test(l)
-                  ? 'មាស XAU'
-                  : 'អត្រាប្តូរប្រាក់';
-              const kmTitle = await translateToKhmer(rawTitle);
-              collected.push({scope: f.scope, tag, title: kmTitle});
+      }
+      try {
+        const resp = await fetch('/api/market-news', {cache: 'no-store'});
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data && Array.isArray(data.items) && data.items.length > 0) {
+            updateState((prev) => ({...prev, newsItems: data.items}));
+            if (!silent) {
+              showToast(
+                'បានទាញ និងបកប្រែព័ត៌មានសេដ្ឋកិច្ចជាភាសាខ្មែររួចរាល់',
+                'success'
+              );
             }
+            setIsLoadingNews(false);
+            return;
           }
         }
       } catch {
-        // ignore
+        // ignore network error
       }
-    }
+      if (!silent) {
+        showToast('មិនអាចទាញព័ត៌មានថ្មីបានទេ', 'warn');
+      }
+      setIsLoadingNews(false);
+    },
+    [showToast, updateState]
+  );
 
-    if (collected.length) {
-      updateState((prev) => ({...prev, newsItems: collected}));
-      showToast('បានទាញ និងបកប្រែព័ត៌មានជាភាសាខ្មែររួចរាល់', 'success');
-    } else {
-      showToast('មិនអាចទាញព័ត៌មានថ្មីបានទេ', 'warn');
-    }
-  }, [showToast, updateState]);
+  // Automatically fetch Khmer economic news headlines on initial hydration
+  useEffect(() => {
+    if (!hydrated) return;
+    const tmr = setTimeout(() => {
+      handleReloadNews(true);
+    }, 300);
+    return () => clearTimeout(tmr);
+  }, [hydrated, handleReloadNews]);
 
   // Calculations for KPIs, Risk, and Forecasts (Null-safe, zero fake numbers)
   const gap =
@@ -1226,23 +1746,26 @@ export default function MarketDashboard() {
         ))}
       </div>
 
-      {/* Top Navigation Bar (Strict 3-Zone Contract) */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-8">
-          {/* Zone 1: Single Text Element Brand Wordmark */}
+      {/* Top Navigation Bar — Distinct Royal Deep Teal-Sapphire Header with Gold Accent & Large Full-Text Brand Title */}
+      <header className="sticky top-0 z-30 border-b-2 border-amber-400/80 bg-gradient-to-r from-[#0D253F] via-[#12385B] to-[#0F3D3E] text-white shadow-md">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 sm:py-4 flex flex-wrap items-center justify-between gap-3 sm:gap-6">
+          {/* Zone 1: Large Brand Title Showing All Words Clearly Without Truncation */}
           <a
             href="#/forex"
             onClick={(e) => {
               e.preventDefault();
               handleSelectPage('forex');
             }}
-            className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0"
+            className="text-xl sm:text-2xl md:text-3xl font-extrabold tracking-tight text-amber-300 hover:text-amber-200 transition-colors leading-snug"
           >
-            {t('ប្រព័ន្ធតាមដានទីផ្សារកម្ពុជា', 'Cambodia Market Tracker')}
+            {t(
+              'សំណាង បូរិន តាមដានទីផ្សារ',
+              'សំណាង បូរិន តាមដានទីផ្សារ (Samnang Borin)'
+            )}
           </a>
 
           {/* Zone 2: 4 Concise Single-Line Nav Links */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+          <nav className="hidden lg:flex items-center gap-6 text-sm font-semibold">
             {[
               {id: 'forex', label: t('អត្រាប្តូរប្រាក់', 'Exchange Rates')},
               {id: 'gold', label: t('តម្លៃមាស', 'Gold Prices')},
@@ -1260,8 +1783,8 @@ export default function MarketDashboard() {
                   }}
                   className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                     active
-                      ? 'border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400 font-semibold'
-                      : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                      ? 'border-amber-400 text-amber-300 font-bold'
+                      : 'border-transparent text-slate-200 hover:text-white'
                   }`}
                 >
                   {item.label}
@@ -1279,7 +1802,7 @@ export default function MarketDashboard() {
                 fetchLiveMarketData();
               }}
               disabled={isRefreshing}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs sm:text-sm font-extrabold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <RefreshCw
                 className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`}
@@ -1290,310 +1813,328 @@ export default function MarketDashboard() {
         </div>
       </header>
 
-      {/* Mobile Section Switcher & Secondary Workspace Toolbar */}
-      <div className="bg-slate-100/80 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
-          {/* Mobile Navigation Links + Telemetry Info */}
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex md:hidden items-center gap-1 bg-white dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-800">
-              {[
-                {id: 'forex', label: 'ប្តូរប្រាក់'},
-                {id: 'gold', label: 'មាស'},
-                {id: 'fuel', label: 'ប្រេង'},
-                {id: 'info', label: 'ឧបករណ៍'},
-              ].map((item) => {
-                const active = state.activePage === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() =>
-                      handleSelectPage(item.id as MarketState['activePage'])
-                    }
-                    className={`px-2.5 py-1 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      active
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
+      {/* Large Color-Coded Page Navigation Bar & 3-Row Control Toolbar */}
+      <div className="bg-slate-100/90 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 space-y-3">
+          {/* Enlarged, Distinctly Color-Coded Page Switcher Bar (Screenshot 194310) */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-white dark:bg-[#0F172A] p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+            {[
+              {
+                id: 'forex',
+                label: t('💱 ប្តូរប្រាក់ (USD/KHR)', '💱 Exchange Rates'),
+                activeClass:
+                  'bg-indigo-600 text-white shadow-md shadow-indigo-600/25 border-indigo-500',
+                idleClass:
+                  'text-slate-700 dark:text-slate-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 border-transparent',
+              },
+              {
+                id: 'gold',
+                label: t('🥇 តម្លៃមាស (XAU & តម្លឹង)', '🥇 Gold Prices'),
+                activeClass:
+                  'bg-amber-500 text-slate-950 font-extrabold shadow-md shadow-amber-500/25 border-amber-400',
+                idleClass:
+                  'text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-amber-950/40 border-transparent',
+              },
+              {
+                id: 'fuel',
+                label: t('⛽ តម្លៃប្រេង (សាំង & Brent)', '⛽ Fuel & Oil'),
+                activeClass:
+                  'bg-teal-600 text-white shadow-md shadow-teal-600/25 border-teal-500',
+                idleClass:
+                  'text-slate-700 dark:text-slate-200 hover:bg-teal-50 dark:hover:bg-teal-950/40 border-transparent',
+              },
+              {
+                id: 'info',
+                label: t('🛠️ ឧបករណ៍ & សិទ្ធិគណនី', '🛠️ Tools & Access'),
+                activeClass:
+                  'bg-purple-600 text-white shadow-md shadow-purple-600/25 border-purple-500',
+                idleClass:
+                  'text-slate-700 dark:text-slate-200 hover:bg-purple-50 dark:hover:bg-purple-950/40 border-transparent',
+              },
+            ].map((item) => {
+              const active = state.activePage === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() =>
+                    handleSelectPage(item.id as MarketState['activePage'])
+                  }
+                  className={`px-4 py-2.5 sm:py-3 rounded-xl text-sm sm:text-base font-bold transition-all border cursor-pointer text-center whitespace-nowrap ${
+                    active ? item.activeClass : item.idleClass
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
 
+          {/* System Utilities & Live Timestamp Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
               <span className="font-sans">{apiStatusText}</span>
               <span aria-hidden="true">·</span>
-              <span>ម៉ោងអាប់ដេត: {lastUpdatedText}</span>
-            </div>
-          </div>
-
-          {/* Chart, Timeframe, ICT, Auto-Refresh & Settings Controls */}
-          <div className="flex flex-wrap items-center gap-2">
-            {state.activePage !== 'info' && (
-              <>
-                {/* Line vs Candlestick Segmented Control */}
-                <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-0.5 gap-0.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateState((prev) => ({...prev, chartType: 'line'}))
-                    }
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      state.chartType === 'line'
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    ក្រាបបន្ទាត់ (Line)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateState((prev) => ({
-                        ...prev,
-                        chartType: 'candlestick',
-                      }))
-                    }
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      state.chartType === 'candlestick'
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    ទៀនជប៉ុន (Candlestick)
-                  </button>
-                </div>
-
-                {/* Timeframe Segmented Control */}
-                <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-0.5 gap-0.5 font-mono tabular-nums">
-                  {(['1h', '4h', '1d', '1M'] as const).map((tf) => (
-                    <button
-                      key={tf}
-                      type="button"
-                      onClick={() => handleSelectTimeframe(tf)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                        state.timeframe === tf
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      {tf === '1d' ? '1D' : tf}
-                    </button>
-                  ))}
-                </div>
-
-                {/* ICT Indicator Toggles */}
-                <div className="inline-flex flex-wrap items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleIct('ictEnabled')}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      state.ictEnabled
-                        ? 'border-blue-600/40 bg-blue-600/10 text-blue-600 dark:text-blue-400'
-                        : 'border-slate-300 dark:border-slate-700 text-slate-500'
-                    }`}
-                  >
-                    ICT: {state.ictEnabled ? 'បើក' : 'បិទ'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleIct('ictShowSweep')}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      state.ictEnabled && state.ictShowSweep
-                        ? 'border-blue-600/40 bg-blue-600/10 text-blue-600 dark:text-blue-400'
-                        : 'border-slate-300 dark:border-slate-700 text-slate-400'
-                    }`}
-                  >
-                    Liquidity Sweep
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleIct('ictShowFvg')}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      state.ictEnabled && state.ictShowFvg
-                        ? 'border-blue-600/40 bg-blue-600/10 text-blue-600 dark:text-blue-400'
-                        : 'border-slate-300 dark:border-slate-700 text-slate-400'
-                    }`}
-                  >
-                    FVG (BISI/SIBI)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleIct('ictShowOb')}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      state.ictEnabled && state.ictShowOb
-                        ? 'border-blue-600/40 bg-blue-600/10 text-blue-600 dark:text-blue-400'
-                        : 'border-slate-300 dark:border-slate-700 text-slate-400'
-                    }`}
-                  >
-                    Order Block
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleIct('ictShowKillzone')}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      state.ictEnabled && state.ictShowKillzone
-                        ? 'border-blue-600/40 bg-blue-600/10 text-blue-600 dark:text-blue-400'
-                        : 'border-slate-300 dark:border-slate-700 text-slate-400'
-                    }`}
-                  >
-                    Killzone
-                  </button>
-                </div>
-              </>
-            )}
-
-            {/* Khmer / English Language Switcher */}
-            <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-0.5">
-              <button
-                type="button"
-                onClick={() =>
-                  updateState((prev) => ({...prev, language: 'km'}))
-                }
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  lang === 'km'
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Languages className="w-3.5 h-3.5" />
-                <span>ខ្មែរ</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  updateState((prev) => ({...prev, language: 'en'}))
-                }
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  lang === 'en'
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <span>EN</span>
-              </button>
-            </div>
-
-            {/* Mobile vs Desktop View Mode Switcher */}
-            <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-0.5">
-              <button
-                type="button"
-                onClick={() =>
-                  updateState((prev) => ({...prev, viewMode: 'desktop'}))
-                }
-                title="ទម្រង់អេក្រង់ធំ (Desktop View)"
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  !isMobileView
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Monitor className="w-3.5 h-3.5" />
-                <span>Desktop</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  updateState((prev) => ({...prev, viewMode: 'mobile'}))
-                }
-                title="ទម្រង់ទូរស័ព្ទដៃ (Mobile View)"
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  isMobileView
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>Mobile</span>
-              </button>
-            </div>
-
-            {/* Auto-Refresh 60s Toggle */}
-            <button
-              type="button"
-              onClick={() => {
-                const next = !autoRefreshEnabled;
-                setAutoRefreshEnabled(next);
-                setCountdownSec(60);
-                showToast(
-                  next
-                    ? 'បានបើក Auto-Refresh រៀងរាល់ 60 វិនាទី'
-                    : 'បានបិទ Auto-Refresh',
-                  'info'
-                );
-              }}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 font-mono tabular-nums ${
-                autoRefreshEnabled
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                  : 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              <Timer className="w-3.5 h-3.5" />
               <span>
-                {autoRefreshEnabled ? `Auto: ${countdownSec}s` : 'Auto: បិទ'}
+                {t('ម៉ោងអាប់ដេត', 'Updated')}: {lastUpdatedText}
               </span>
-            </button>
+            </div>
 
-            {/* Account Role Badge & Quick Switch to Access Tab */}
-            <button
-              type="button"
-              onClick={() => {
-                handleSelectPage('info');
-                setActiveInfoTab('access');
-              }}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                isOwner
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                  : user
-                    ? 'border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300'
-                    : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>
-                {isOwner
-                  ? 'គណនីម្ចាស់ (Owner)'
-                  : user
-                    ? 'គណនីអ្នកមើល (Viewer)'
-                    : 'ចូលគណនី / សិទ្ធិ'}
-              </span>
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* Khmer / English Language Switcher */}
+              <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-0.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateState((prev) => ({...prev, language: 'km'}))
+                  }
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    lang === 'km'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Languages className="w-3.5 h-3.5" />
+                  <span>ខ្មែរ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateState((prev) => ({...prev, language: 'en'}))
+                  }
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    lang === 'en'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <span>EN</span>
+                </button>
+              </div>
 
-            {/* Rate Settings Button — Owner gets full sync, Viewer sees read-only notice or local override */}
-            <button
-              type="button"
-              onClick={() => {
-                if (user && !isOwner) {
+              {/* Mobile vs Desktop View Mode Switcher */}
+              <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-0.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateState((prev) => ({...prev, viewMode: 'desktop'}))
+                  }
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    !isMobileView
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Monitor className="w-3.5 h-3.5" />
+                  <span>Desktop</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateState((prev) => ({...prev, viewMode: 'mobile'}))
+                  }
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    isMobileView
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>Mobile</span>
+                </button>
+              </div>
+
+              {/* Auto-Refresh 60s Toggle */}
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !autoRefreshEnabled;
+                  setAutoRefreshEnabled(next);
+                  setCountdownSec(60);
                   showToast(
-                    'គណនីអ្នកមើល (Viewer) មិនអាចកែប្រែអត្រារួមរបស់ម្ចាស់បានទេ',
-                    'warn'
+                    next
+                      ? 'បានបើក Auto-Refresh រៀងរាល់ 60 វិនាទី'
+                      : 'បានបិទ Auto-Refresh',
+                    'info'
                   );
-                  return;
-                }
-                handleOpenSettings();
-              }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>កំណត់អត្រា</span>
-            </button>
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 font-mono tabular-nums ${
+                  autoRefreshEnabled
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                    : 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Timer className="w-3.5 h-3.5" />
+                <span>
+                  {autoRefreshEnabled ? `Auto: ${countdownSec}s` : 'Auto: បិទ'}
+                </span>
+              </button>
 
-            {/* Theme Toggle Button */}
-            <button
-              type="button"
-              onClick={handleToggleTheme}
-              aria-label="ប្តូរពណ៌ផ្ទៃ"
-              className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-            >
-              {isDark ? (
-                <Sun className="w-4 h-4 text-amber-400" />
-              ) : (
-                <Moon className="w-4 h-4 text-slate-700" />
-              )}
-            </button>
+              {/* Account Role Badge */}
+              <button
+                type="button"
+                onClick={() => {
+                  handleSelectPage('info');
+                  setActiveInfoTab('access');
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  isOwner
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : user
+                      ? 'border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>
+                  {isOwner
+                    ? 'គណនីម្ចាស់ (Owner)'
+                    : user
+                      ? 'គណនីអ្នកមើល (Viewer)'
+                      : 'ចូលគណនី / សិទ្ធិ'}
+                </span>
+              </button>
+
+              {/* Rate Settings Button */}
+              <button
+                type="button"
+                onClick={handleOpenSettings}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>{t('កំណត់អត្រា (Admin)', 'Rate Overrides (Admin)')}</span>
+              </button>
+
+              {/* Theme Toggle Button */}
+              <button
+                type="button"
+                onClick={handleToggleTheme}
+                aria-label="ប្តូរពណ៌ផ្ទៃ"
+                className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+              >
+                {isDark ? (
+                  <Sun className="w-4 h-4 text-amber-400" />
+                ) : (
+                  <Moon className="w-4 h-4 text-slate-700" />
+                )}
+              </button>
+            </div>
           </div>
+
+          {/* Strictly 3 Horizontal Rows for Chart Type, Timeframes, and ICT Indicators (Screenshot 194303) */}
+          {state.activePage !== 'info' && (
+            <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800/80 flex flex-col gap-2">
+              {/* ROW 1: Line vs Candlestick (2 columns) */}
+              <div className="grid grid-cols-2 gap-1.5 bg-white dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800 max-w-md">
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateState((prev) => ({...prev, chartType: 'line'}))
+                  }
+                  className={`py-1.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap text-center ${
+                    state.chartType === 'line'
+                      ? 'bg-blue-600 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {t('ក្រាបបន្ទាត់ (Line)', 'Line Chart')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateState((prev) => ({
+                      ...prev,
+                      chartType: 'candlestick',
+                    }))
+                  }
+                  className={`py-1.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap text-center ${
+                    state.chartType === 'candlestick'
+                      ? 'bg-blue-600 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {t('ទៀនជប៉ុន (Candlestick)', 'Candlestick')}
+                </button>
+              </div>
+
+              {/* ROW 2: Timeframes 1h, 4h, 1D, 1M (4 columns on a single horizontal row) */}
+              <div className="grid grid-cols-4 gap-1.5 bg-white dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800 max-w-md font-mono tabular-nums">
+                {(['1h', '4h', '1d', '1M'] as const).map((tf) => (
+                  <button
+                    key={tf}
+                    type="button"
+                    onClick={() => handleSelectTimeframe(tf)}
+                    className={`py-1.5 px-3 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap text-center ${
+                      state.timeframe === tf
+                        ? 'bg-blue-600 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {tf === '1d' ? '1D' : tf}
+                  </button>
+                ))}
+              </div>
+
+              {/* ROW 3: ICT Master & All 4 ICT Overlays on a SINGLE horizontal row (5 equal columns, no wrapping to a 4th row) */}
+              <div className="grid grid-cols-5 gap-1.5 max-w-2xl">
+                <button
+                  type="button"
+                  onClick={() => handleToggleIct('ictEnabled')}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap truncate text-center ${
+                    state.ictEnabled
+                      ? 'border-blue-500/60 bg-blue-600/15 text-blue-600 dark:text-blue-400'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-500'
+                  }`}
+                >
+                  ICT: {state.ictEnabled ? t('បើក', 'ON') : t('បិទ', 'OFF')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleIct('ictShowSweep')}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap truncate text-center ${
+                    state.ictEnabled && state.ictShowSweep
+                      ? 'border-blue-500/60 bg-blue-600/15 text-blue-600 dark:text-blue-400'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-400'
+                  }`}
+                >
+                  Liquidity Sweep
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleIct('ictShowFvg')}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap truncate text-center ${
+                    state.ictEnabled && state.ictShowFvg
+                      ? 'border-blue-500/60 bg-blue-600/15 text-blue-600 dark:text-blue-400'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-400'
+                  }`}
+                >
+                  FVG (BISI/SIBI)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleIct('ictShowOb')}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap truncate text-center ${
+                    state.ictEnabled && state.ictShowOb
+                      ? 'border-blue-500/60 bg-blue-600/15 text-blue-600 dark:text-blue-400'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-400'
+                  }`}
+                >
+                  Order Block
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleIct('ictShowKillzone')}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap truncate text-center ${
+                    state.ictEnabled && state.ictShowKillzone
+                      ? 'border-blue-500/60 bg-blue-600/15 text-blue-600 dark:text-blue-400'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-400'
+                  }`}
+                >
+                  Killzone
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1605,141 +2146,143 @@ export default function MarketDashboard() {
             : 'max-w-7xl'
         }`}
       >
-        {/* Essential Live Pulse Strip — All critical rates in 1 place at the very top */}
-        <section
-          className={`grid gap-2.5 ${
-            isMobileView
-              ? 'grid-cols-2'
-              : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => handleSelectPage('forex')}
-            className="text-left p-3 rounded-xl bg-white dark:bg-[#131C2E] border border-slate-200/90 dark:border-slate-800 hover:border-blue-500/50 transition-colors cursor-pointer"
-          >
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              {t('🏦 ACLEDA (ទិញ / លក់)', '🏦 ACLEDA (Buy / Sell)')}
-            </div>
-            <div className="text-sm sm:text-base font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400 mt-0.5">
-              {state.acledaBuy ?? '--'} / {state.acledaSell ?? '--'} ៛
-            </div>
-          </button>
+        {/* Compact Single-Countdown Market Bar (Open/Close Schedule Cards Auto-Hidden by Default) */}
+        {state.activePage !== 'info' &&
+          (() => {
+            const sessionInfo = computeAssetMarketSession(
+              state.activePage,
+              nowMs,
+              lang
+            );
+            const pageAccentBorder =
+              state.activePage === 'forex'
+                ? 'border-indigo-500/40 dark:border-indigo-500/40'
+                : state.activePage === 'gold'
+                  ? 'border-amber-500/40 dark:border-amber-500/40'
+                  : 'border-teal-500/40 dark:border-teal-500/40';
 
-          <button
-            type="button"
-            onClick={() => handleSelectPage('forex')}
-            className="text-left p-3 rounded-xl bg-white dark:bg-[#131C2E] border border-slate-200/90 dark:border-slate-800 hover:border-emerald-500/50 transition-colors cursor-pointer"
-          >
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              {t('🌍 Forex អន្តរជាតិ (KHR=X)', '🌍 Spot Forex (USD/KHR)')}
-            </div>
-            <div className="text-sm sm:text-base font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
-              {state.interRate !== null
-                ? `${state.interRate.toFixed(2)} ៛`
-                : '--'}
-            </div>
-          </button>
+            const intlStatusStyles =
+              sessionInfo.intlStatus === 'OPEN'
+                ? 'bg-emerald-600 text-white border-emerald-500'
+                : sessionInfo.intlStatus === 'BREAK'
+                  ? 'bg-amber-500 text-slate-950 font-extrabold border-amber-400'
+                  : 'bg-rose-600 text-white border-rose-500';
 
-          <button
-            type="button"
-            onClick={() => handleSelectPage('gold')}
-            className="text-left p-3 rounded-xl bg-white dark:bg-[#131C2E] border border-slate-200/90 dark:border-slate-800 hover:border-amber-500/50 transition-colors cursor-pointer"
-          >
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              {t('🥇 មាសពិភពលោក (XAU/oz)', '🥇 Spot Gold (XAU/oz)')}
-            </div>
-            <div className="text-sm sm:text-base font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-0.5">
-              {state.goldOz !== null ? `$${state.goldOz.toFixed(2)}` : '--'}
-            </div>
-          </button>
+            const progressBarColor =
+              sessionInfo.intlStatus === 'OPEN'
+                ? 'bg-emerald-500'
+                : sessionInfo.intlStatus === 'BREAK'
+                  ? 'bg-amber-500'
+                  : 'bg-rose-500';
 
-          <button
-            type="button"
-            onClick={() => handleSelectPage('gold')}
-            className="text-left p-3 rounded-xl bg-white dark:bg-[#131C2E] border border-slate-200/90 dark:border-slate-800 hover:border-amber-500/50 transition-colors cursor-pointer"
-          >
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              {t('🏆 មាសកម្ពុជា (តម្លឹង / ជី)', '🏆 KH Gold (Tael / Chi)')}
-            </div>
-            <div className="text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
-              {taelPrice !== null && chiPrice !== null
-                ? `$${taelPrice.toFixed(0)} / $${chiPrice.toFixed(1)}`
-                : '--'}
-            </div>
-          </button>
+            return (
+              <section
+                aria-label="របារាប់ថយក្រោយម៉ោងផ្សារ"
+                className={`rounded-xl bg-white dark:bg-slate-900 border ${pageAccentBorder} px-3.5 py-2.5 shadow-sm space-y-2`}
+              >
+                {/* Compact Single-Row Bar with ONLY ONE Countdown */}
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border ${intlStatusStyles}`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          sessionInfo.intlStatus === 'OPEN'
+                            ? 'bg-white animate-pulse'
+                            : sessionInfo.intlStatus === 'BREAK'
+                              ? 'bg-slate-950 animate-pulse'
+                              : 'bg-white'
+                        }`}
+                      />
+                      <span>{sessionInfo.intlBadgeText}</span>
+                    </span>
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      {sessionInfo.intlTitle}
+                    </span>
+                  </div>
 
-          <button
-            type="button"
-            onClick={() => handleSelectPage('fuel')}
-            className={`text-left p-3 rounded-xl bg-white dark:bg-[#131C2E] border border-slate-200/90 dark:border-slate-800 hover:border-rose-500/50 transition-colors cursor-pointer ${
-              isMobileView ? 'col-span-2' : ''
-            }`}
-          >
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              {t('⛽ សាំងកម្ពុជា & ប្រេងឆៅ Brent', '⛽ KH Gasoline & Brent Oil')}
-            </div>
-            <div className="text-sm sm:text-base font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400 mt-0.5">
-              {state.khGasoline !== null
-                ? `${state.khGasoline.toLocaleString()}៛/L`
-                : '--'}{' '}
-              ·{' '}
-              {state.brentOil !== null
-                ? `$${state.brentOil.toFixed(2)}/bbl`
-                : '--'}
-            </div>
-          </button>
-        </section>
-        {/* Market Summary & Forecast Bar */}
-        <section className="rounded-xl p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm">
-            <span
-              className={`font-semibold ${
-                riskScore >= 70
-                  ? 'text-rose-600 dark:text-rose-400'
-                  : riskScore >= 45
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : 'text-emerald-600 dark:text-emerald-400'
-              }`}
-            >
-              សន្ទស្សន៍ហានិភ័យទីផ្សារ:{' '}
-              <span className="font-mono tabular-nums">{riskScore}/100</span>
-            </span>
-            <span aria-hidden="true" className="text-slate-400">
-              ·
-            </span>
-            <span className="text-slate-600 dark:text-slate-300">
-              {riskReasons.length
-                ? riskReasons.join(' · ')
-                : 'ទិន្នន័យទីផ្សារទាញផ្ទាល់ពីប្រភពដើម (គ្មានទិន្នន័យគំរូ)'}
-            </span>
-          </div>
+                  {/* Single Countdown Display + Toggle Button for Auto-Hidden Schedule Cards */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div
+                      className={`inline-flex items-center gap-2 px-3 py-1 rounded-lg border text-xs sm:text-sm ${
+                        sessionInfo.intlStatus === 'OPEN'
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-rose-500/10 border-rose-500/40 text-rose-600 dark:text-rose-300'
+                      }`}
+                    >
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      <span className="font-medium text-xs text-slate-600 dark:text-slate-300">
+                        {sessionInfo.primaryCountdownLabel}
+                      </span>
+                      <span className="font-extrabold font-mono tabular-nums">
+                        {hydrated ? sessionInfo.primaryCountdownStr : '--:--:--'}
+                      </span>
+                    </div>
 
-          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-300 font-mono tabular-nums">
-            <span>
-              ព្យាករណ៍ USD/KHR:{' '}
-              <strong className="font-sans">{usdFc.dir}</strong>{' '}
-              {usdFc.conf ? `(${usdFc.conf}%)` : ''}
-            </span>
-            <span aria-hidden="true" className="text-slate-400">
-              ·
-            </span>
-            <span>
-              ព្យាករណ៍មាស: <strong className="font-sans">{goldFc.dir}</strong>{' '}
-              {goldFc.next !== null
-                ? `(${goldFc.conf}%) → $${goldFc.next.toFixed(2)}`
-                : ''}
-            </span>
-            <span aria-hidden="true" className="text-slate-400">
-              ·
-            </span>
-            <span>
-              ព្យាករណ៍ប្រេង Brent:{' '}
-              <strong className="font-sans">{oilFc.dir}</strong>{' '}
-              {oilFc.next !== null ? `→ $${oilFc.next.toFixed(2)}` : ''}
-            </span>
-          </div>
-        </section>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setShowMarketScheduleCards((prev) => !prev)
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                    >
+                      <span>
+                        {showMarketScheduleCards
+                          ? t('លាក់ម៉ោងផ្សារ', 'Hide Hours')
+                          : t('ម៉ោងផ្សារ', 'Hours')}
+                      </span>
+                      {showMarketScheduleCards ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Thin Progress Bar */}
+                <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-500 ${progressBarColor}`}
+                    style={{
+                      width: `${hydrated ? sessionInfo.progressPct : 0}%`,
+                    }}
+                  />
+                </div>
+
+                {/* Auto-Hidden Schedule Info (Hidden by default; auto-collapses after 8 seconds if opened) */}
+                {showMarketScheduleCards && (
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                    <div className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {t('ម៉ោងផ្សារបើក (ICT)', 'Open Hours (ICT)')}
+                      </div>
+                      <div className="font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                        {sessionInfo.scheduleSummary}
+                      </div>
+                    </div>
+                    <div className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {t('ម៉ោងបិទ / ឈប់សម្រាក', 'Break & Close Hours')}
+                      </div>
+                      <div className="font-semibold text-amber-700 dark:text-amber-400 mt-0.5">
+                        {sessionInfo.breakSummary}
+                      </div>
+                    </div>
+                    <div className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200/80 dark:border-slate-800">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {sessionInfo.localTitle}
+                      </div>
+                      <div className="font-semibold text-slate-700 dark:text-slate-200 mt-0.5">
+                        {sessionInfo.localScheduleText}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </section>
+            );
+          })()}
 
         {/* Global Overview KPI Strip */}
         {state.activePage !== 'info' && (
@@ -2426,6 +2969,281 @@ export default function MarketDashboard() {
                 ))}
               </div>
             </div>
+
+            {/* Strictly Isolated Per-Page Forecast & Market News / Price Drivers Section */}
+            <div className="lg:col-span-2 grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Left Card: Advance Forecast & Key Price Drivers strictly for current page's asset */}
+              <div className="rounded-xl p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
+                    {state.activePage === 'forex'
+                      ? t(
+                          '🔮 ការវិភាគ និងព្យាករណ៍អត្រាប្តូរប្រាក់ (USD/KHR) ទុកជាមុន',
+                          '🔮 Advance Forecast & Analysis: USD/KHR Exchange Rate'
+                        )
+                      : state.activePage === 'gold'
+                        ? t(
+                            '🔮 ការវិភាគ និងព្យាករណ៍តម្លៃមាស (XAU/USD & តម្លឹង) ទុកជាមុន',
+                            '🔮 Advance Forecast & Analysis: Gold (XAU/USD & Tael)'
+                          )
+                        : t(
+                            '🔮 ការវិភាគ និងព្យាករណ៍តម្លៃប្រេង (Brent/WTI & សាំងកម្ពុជា) ទុកជាមុន',
+                            '🔮 Advance Forecast & Analysis: Crude Oil & Cambodia Fuel'
+                          )}
+                  </h3>
+                  <span className="text-xs font-mono px-2.5 py-1 rounded-md bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 font-semibold">
+                    Timeframe: {state.timeframe.toUpperCase()}
+                  </span>
+                </div>
+
+                {/* Page-Isolated Forecast Metrics */}
+                {state.activePage === 'forex' && (
+                  <div className="space-y-3 text-xs sm:text-sm">
+                    <div className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 flex items-center justify-between">
+                      <span className="font-medium text-slate-700 dark:text-slate-200">
+                        ទិសដៅព្យាករណ៍ USD/KHR បន្ទាប់:
+                      </span>
+                      <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                        {usdFc.dir}{' '}
+                        {usdFc.next !== null
+                          ? `→ ${usdFc.next.toFixed(2)} KHR (ទំនុកចិត្ត ${usdFc.conf}%)`
+                          : '--'}
+                      </span>
+                    </div>
+                    <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
+                      <div className="font-semibold text-slate-800 dark:text-slate-200">
+                        កត្តាជះឥទ្ធិពលលើការឡើង ឬចុះនៃអត្រាប្តូរប្រាក់ USD/KHR៖
+                      </div>
+                      <ul className="list-disc list-inside space-y-1.5">
+                        <li>
+                          <strong>គម្លាត Forex និង ACLEDA Bank៖</strong>{' '}
+                          {gap !== null
+                            ? `បច្ចុប្បន្នគម្លាត ${gap >= 0 ? '+' : ''}${gap.toFixed(2)} ៛ (${Math.abs(gap) >= 15 ? 'គម្លាតធំ អាចមានការកែតម្រូវអត្រាលក់ចេញ' : 'គម្លាតស្ថិតក្នុងកម្រិតស្ថិរភាព'})`
+                            : 'រង់ចាំទិន្នន័យប្រៀបធៀប'}
+                        </li>
+                        <li>
+                          <strong>សន្ទស្សន៍ RSI (14) របស់ USD/KHR៖</strong>{' '}
+                          {state.interSeries.length >= 2
+                            ? `${calcRSI(state.interSeries, 14).toFixed(1)}% (${calcRSI(state.interSeries, 14) > 65 ? 'តម្រូវការប្រាក់ដុល្លារកំពុងកើនឡើងខ្លាំង' : calcRSI(state.interSeries, 14) < 35 ? 'ប្រាក់រៀលកំពុងឡើងថ្លៃធៀបនឹងដុល្លារ' : 'ចរន្តប្តូរប្រាក់មានតុល្យភាព'})`
+                            : '--'}
+                        </li>
+                        <li>
+                          <strong>គោលនយោបាយអត្រាការប្រាក់ Fed & NBC៖</strong> ការប្រែប្រួលអត្រាការប្រាក់ដុល្លារអាមេរិក និងការគ្រប់គ្រងសាច់ប្រាក់រៀលរបស់ធនាគារជាតិនៃកម្ពុជា។
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                )}
+
+                {state.activePage === 'gold' && (
+                  <div className="space-y-3 text-xs sm:text-sm">
+                    <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-center justify-between">
+                      <span className="font-medium text-slate-700 dark:text-slate-200">
+                        ទិសដៅព្យាករណ៍មាសបន្ទាប់:
+                      </span>
+                      <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
+                        {goldFc.dir}{' '}
+                        {goldFc.next !== null
+                          ? `→ $${goldFc.next.toFixed(2)}/oz | ≈ $${((goldFc.next / 31.1035) * 37.5).toFixed(0)}/តម្លឹង (${goldFc.conf}%)`
+                          : '--'}
+                      </span>
+                    </div>
+                    <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
+                      <div className="font-semibold text-slate-800 dark:text-slate-200">
+                        កត្តាជះឥទ្ធិពលលើការឡើង ឬចុះនៃតម្លៃមាស៖
+                      </div>
+                      <ul className="list-disc list-inside space-y-1.5">
+                        <li>
+                          <strong>កម្លាំងទិញ/លក់មាស RSI (14)៖</strong>{' '}
+                          {rsiGold !== null
+                            ? `${rsiGold.toFixed(1)}% (${rsiGold >= 70 ? 'Overbought — ប្រុងប្រយ័ត្នការលក់យកចំណេញរយៈពេលខ្លី' : rsiGold <= 30 ? 'Oversold — ឱកាសប្រមូលទិញនៅតំបន់ Discount' : 'និន្នាការមាសកំពុងធ្វើដំណើរតាមរចនាសម្ព័ន្ធ ICT'})`
+                            : '--'}
+                        </li>
+                        <li>
+                          <strong>តំបន់ ICT Dealing Range & FVG៖</strong>{' '}
+                          {state.goldSeries.length >= 4
+                            ? detectDealingRangeAndMSS(
+                                state.goldSeries,
+                                2,
+                                state.goldOhlc
+                              ).desc
+                            : '--'}
+                        </li>
+                        <li>
+                          <strong>ទំនាក់ទំនងជាមួយប្រាក់ដុល្លារ និងភូមិសាស្ត្រនយោបាយ៖</strong> នៅពេលសន្ទស្សន៍ដុល្លារ (DXY) ថយចុះ ឬមានភាពតានតឹងសេដ្ឋកិច្ចពិភពលោក តម្រូវការមាសទុកជាទ្រព្យសុវត្ថិភាព (Safe Haven) នឹងកើនឡើង។
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                )}
+
+                {state.activePage === 'fuel' && (
+                  <div className="space-y-3 text-xs sm:text-sm">
+                    <div className="p-3.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800/60 flex items-center justify-between">
+                      <span className="font-medium text-slate-700 dark:text-slate-200">
+                        ទិសដៅព្យាករណ៍ប្រេងឆៅ Brent បន្ទាប់:
+                      </span>
+                      <span className="font-mono font-bold text-teal-600 dark:text-teal-400">
+                        {oilFc.dir}{' '}
+                        {oilFc.next !== null
+                          ? `→ $${oilFc.next.toFixed(2)}/bbl (ទំនុកចិត្ត ${oilFc.conf}%)`
+                          : '--'}
+                      </span>
+                    </div>
+                    <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
+                      <div className="font-semibold text-slate-800 dark:text-slate-200">
+                        កត្តាជះឥទ្ធិពលលើការឡើង ឬចុះនៃតម្លៃប្រេងឥន្ធនៈ៖
+                      </div>
+                      <ul className="list-disc list-inside space-y-1.5">
+                        <li>
+                          <strong>ទំនោរប្រេងឆៅពិភពលោក (Brent & WTI)៖</strong>{' '}
+                          {state.brentOil !== null
+                            ? `Brent បច្ចុប្បន្ន $${state.brentOil.toFixed(2)}/bbl (${fuelTrendingDown ? 'កំពុងថយចុះ ដែលអាចជួយឱ្យតម្លៃសាំង/ម៉ាស៊ូតលក់រាយក្នុងស្រុកធូរថ្លៃនៅវគ្គបន្ទាប់' : 'កំពុងកើនឡើង ដែលអាចដាក់សម្ពាធឱ្យតម្លៃប្រេងលក់រាយឡើងថ្លៃ'})`
+                            : '--'}
+                        </li>
+                        <li>
+                          <strong>កម្លាំងទីផ្សារប្រេង RSI (14)៖</strong>{' '}
+                          {state.brentSeries.length >= 2
+                            ? `${calcRSI(state.brentSeries, 14).toFixed(1)}%`
+                            : '--'}
+                        </li>
+                        <li>
+                          <strong>ការសម្រេចចិត្តផលិតកម្ម OPEC+ និងការប្រកាសតម្លៃក្រសួងពាណិជ្ជកម្ម៖</strong> តម្លៃសាំងធម្មតា និងម៉ាស៊ូតនៅកម្ពុជាកែសម្រួលតាមតម្លៃប្រេងអន្តរជាតិ MOPS សិង្ហបុរី និងអត្រាប្តូរប្រាក់ USD/KHR។
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Right Card: Dedicated Khmer Economic Headlines Section (Strictly Filtered for Current Page) */}
+              <div className="rounded-xl p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+                  <div className="flex items-center gap-2">
+                    <Newspaper className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
+                      {state.activePage === 'forex'
+                        ? t(
+                            'ព័ត៌មានសេដ្ឋកិច្ចជះឥទ្ធិពលលើអត្រាប្តូរប្រាក់ (USD/KHR & Fed)',
+                            'Khmer Economic Headlines: Exchange Rate & Monetary Events'
+                          )
+                        : state.activePage === 'gold'
+                          ? t(
+                              'ព័ត៌មានសេដ្ឋកិច្ចជះឥទ្ធិពលលើតម្លៃមាស (Spot Gold XAU/USD)',
+                              'Khmer Economic Headlines: Spot Gold & Bullion Events'
+                            )
+                          : t(
+                              'ព័ត៌មានសេដ្ឋកិច្ចជះឥទ្ធិពលលើតម្លៃប្រេង (Brent, WTI & OPEC+)',
+                              'Khmer Economic Headlines: Crude Oil, OPEC & Fuel Events'
+                            )}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isLoadingNews}
+                    onClick={() => handleReloadNews(false)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 text-xs font-medium cursor-pointer shrink-0"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${isLoadingNews ? 'animate-spin' : ''}`}
+                    />
+                    <span>
+                      {isLoadingNews
+                        ? t('កំពុងទាញព័ត៌មាន...', 'Fetching...')
+                        : t('ទាញព័ត៌មានថ្មី (RSS)', 'Refresh News')}
+                    </span>
+                  </button>
+                </div>
+
+                {(() => {
+                  const targetTag =
+                    state.activePage === 'forex'
+                      ? 'អត្រាប្តូរប្រាក់'
+                      : state.activePage === 'gold'
+                        ? 'មាស XAU'
+                        : 'ប្រេងឥន្ធនៈ';
+                  const pageNews = state.newsItems.filter(
+                    (n) => n.tag === targetTag
+                  );
+                  return pageNews.length === 0 ? (
+                    <div className="py-6 text-xs sm:text-sm text-slate-500 leading-relaxed">
+                      {isLoadingNews
+                        ? t(
+                            'កំពុងទាញ និងបកប្រែព័ត៌មានសេដ្ឋកិច្ចផ្ទាល់ជាភាសាខ្មែរ...',
+                            'Pulling and translating live economic headlines into Khmer...'
+                          )
+                        : t(
+                            `មិនទាន់មានព័ត៌មានផ្ទាល់សម្រាប់ផ្នែក «${targetTag}» នៅឡើយទេ។ សូមចុចប៊ូតុង «ទាញព័ត៌មានថ្មី (RSS)» ខាងលើ។`,
+                            `No live news loaded for ${targetTag} yet. Click "Refresh News" above.`
+                          )}
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {pageNews.map((n, idx) => {
+                        const impactBadge =
+                          n.impact === 'UP'
+                            ? {
+                                label: t('ឥទ្ធិពលឡើងថ្លៃ', 'Bullish Impact'),
+                                cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+                              }
+                            : n.impact === 'DOWN'
+                              ? {
+                                  label: t('ឥទ្ធិពលចុះថ្លៃ', 'Bearish Impact'),
+                                  cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
+                                }
+                              : {
+                                  label: t('ព្រឹត្តិការណ៍សំខាន់', 'Macro Event'),
+                                  cls: 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30',
+                                };
+                        return (
+                          <article key={idx} className="py-3 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <div className="flex flex-wrap items-center gap-1.5 text-slate-500 dark:text-slate-400">
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${impactBadge.cls}`}
+                                >
+                                  {impactBadge.label}
+                                </span>
+                                {n.source && (
+                                  <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                    {n.source}
+                                  </span>
+                                )}
+                                {n.pubDate && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono">{n.pubDate}</span>
+                                  </>
+                                )}
+                              </div>
+                              {n.link && (
+                                <a
+                                  href={n.link}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                                >
+                                  <span>{t('ប្រភពដើម', 'Source')}</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                            <div className="text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100 leading-relaxed">
+                              {n.title}
+                            </div>
+                            {n.impactNoteKm && (
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                💡 {n.impactNoteKm}
+                              </div>
+                            )}
+                          </article>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </div>
+            </div>
           </section>
         )}
 
@@ -2796,62 +3614,72 @@ export default function MarketDashboard() {
                     </button>
                   </div>
 
-                  {/* Server Telegram Bot Connection Status & Chat ID Input */}
-                  <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 space-y-3">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-600 dark:text-slate-300">
-                        ស្ថានភាព Server TELEGRAM_BOT_TOKEN:
-                      </span>
-                      <span
-                        className={`font-semibold inline-flex items-center gap-1 ${
-                          telegramConfigured
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-amber-600 dark:text-amber-400'
-                        }`}
-                      >
-                        {telegramConfigured ? (
-                          <>
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>បានភ្ជាប់នៅលើ Server</span>
-                          </>
-                        ) : (
-                          <>
-                            <AlertTriangle className="w-3.5 h-3.5" />
-                            <span>សូមកំណត់ក្នុង Secrets Panel</span>
-                          </>
-                        )}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="text"
-                        value={telegramChatId}
-                        onChange={(e) => setTelegramChatId(e.target.value)}
-                        placeholder="Telegram Chat ID (ឧ. -100123456789 ឬ @channel)"
-                        className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-mono"
-                      />
-                      <button
-                        type="button"
-                        disabled={isSendingTelegram}
-                        onClick={() => handleSendTelegramMessage()}
-                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs sm:text-sm font-medium cursor-pointer whitespace-nowrap"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>
-                          {isSendingTelegram
-                            ? 'កំពុងផ្ញើ...'
-                            : 'ផ្ញើទៅ Telegram ឥឡូវនេះ'}
+                  {/* Server Telegram Bot Connection Status & Chat ID Input (Gated by AdminAuthGuard) */}
+                  <AdminAuthGuard
+                    user={user}
+                    isOwner={isOwner}
+                    authLoading={authLoading}
+                    lang={lang}
+                    actionTitleKm="តម្រូវឱ្យមានសិទ្ធិគណនីម្ចាស់ (Owner) ដើម្បីបញ្ជូនសារទៅ Telegram"
+                    actionTitleEn="Owner Authentication Required to Broadcast to Telegram"
+                    onSignIn={signInWithGoogle}
+                  >
+                    <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 space-y-3">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-600 dark:text-slate-300">
+                          ស្ថានភាព Server TELEGRAM_BOT_TOKEN:
                         </span>
-                      </button>
-                    </div>
-
-                    {telegramSendStatus && (
-                      <div className="text-xs text-slate-600 dark:text-slate-300">
-                        លទ្ធផល៖ {telegramSendStatus}
+                        <span
+                          className={`font-semibold inline-flex items-center gap-1 ${
+                            telegramConfigured
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {telegramConfigured ? (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>បានភ្ជាប់នៅលើ Server</span>
+                            </>
+                          ) : (
+                            <>
+                              <AlertTriangle className="w-3.5 h-3.5" />
+                              <span>សូមកំណត់ក្នុង Secrets Panel</span>
+                            </>
+                          )}
+                        </span>
                       </div>
-                    )}
-                  </div>
+
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={telegramChatId}
+                          onChange={(e) => setTelegramChatId(e.target.value)}
+                          placeholder="Telegram Chat ID (ឧ. -100123456789 ឬ @channel)"
+                          className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-mono"
+                        />
+                        <button
+                          type="button"
+                          disabled={isSendingTelegram}
+                          onClick={() => handleSendTelegramMessage()}
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs sm:text-sm font-medium cursor-pointer whitespace-nowrap"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>
+                            {isSendingTelegram
+                              ? 'កំពុងផ្ញើ...'
+                              : 'ផ្ញើទៅ Telegram ឥឡូវនេះ'}
+                          </span>
+                        </button>
+                      </div>
+
+                      {telegramSendStatus && (
+                        <div className="text-xs text-slate-600 dark:text-slate-300">
+                          លទ្ធផល៖ {telegramSendStatus}
+                        </div>
+                      )}
+                    </div>
+                  </AdminAuthGuard>
 
                   <pre className="whitespace-pre-wrap text-xs leading-relaxed p-4 rounded-xl bg-slate-900 text-emerald-300 border border-slate-800 font-mono tabular-nums overflow-x-auto">
                     {buildTelegramText()}
@@ -3402,40 +4230,124 @@ export default function MarketDashboard() {
             {/* Tab 6: Economic News & Risk Breakdown */}
             {activeInfoTab === 'news' && (
               <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-semibold">
-                      ព័ត៌មានសេដ្ឋកិច្ចជះឥទ្ធិពលលើមាស ដុល្លារ និងប្រេងឥន្ធនៈ
-                    </h3>
+                <div className="space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Newspaper className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                      <h3 className="text-sm font-semibold">
+                        {t(
+                          'ព័ត៌មានសេដ្ឋកិច្ចជាភាសាខ្មែរ (មាស ដុល្លារ និងប្រេងឥន្ធនៈ)',
+                          'Khmer Economic Headlines (Gold, USD & Oil)'
+                        )}
+                      </h3>
+                    </div>
                     <button
                       type="button"
-                      onClick={handleReloadNews}
-                      className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer"
+                      disabled={isLoadingNews}
+                      onClick={() => handleReloadNews(false)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 text-xs font-medium cursor-pointer"
                     >
-                      ទាញព័ត៌មានផ្ទាល់ (RSS)
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${isLoadingNews ? 'animate-spin' : ''}`}
+                      />
+                      <span>
+                        {isLoadingNews
+                          ? t('កំពុងទាញ...', 'Fetching...')
+                          : t('ទាញព័ត៌មានផ្ទាល់ (RSS)', 'Refresh RSS')}
+                      </span>
                     </button>
                   </div>
+
+                  {/* Category Filter Buttons */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        {id: 'ALL', label: t('ទាំងអស់', 'All')},
+                        {
+                          id: 'អត្រាប្តូរប្រាក់',
+                          label: t('💱 អត្រាប្តូរប្រាក់', '💱 Forex'),
+                        },
+                        {id: 'មាស XAU', label: t('🥇 មាស XAU', '🥇 Gold')},
+                        {
+                          id: 'ប្រេងឥន្ធនៈ',
+                          label: t('⛽ ប្រេងឥន្ធនៈ', '⛽ Fuel & Oil'),
+                        },
+                      ] as const
+                    ).map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setNewsFilterTag(cat.id)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                          newsFilterTag === cat.id
+                            ? 'bg-blue-600 text-white border-blue-500'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
+
                   <div className="divide-y divide-slate-200 dark:divide-slate-800">
-                    {state.newsItems.length === 0 ? (
-                      <div className="py-6 text-xs sm:text-sm text-slate-500">
-                        មិនមានទិន្នន័យព័ត៌មានគំរូទេ — សូមចុចប៊ូតុង «ទាញព័ត៌មានផ្ទាល់ (RSS)» ដើម្បីទាញព័ត៌មានថ្មីៗ។
-                      </div>
-                    ) : (
-                      state.newsItems.map((n, idx) => (
-                        <div key={idx} className="py-3 space-y-1">
-                          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                            <span className="font-semibold text-blue-600 dark:text-blue-400">
-                              {n.scope}
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span>{n.tag}</span>
-                          </div>
-                          <div className="text-xs sm:text-sm text-slate-800 dark:text-slate-200">
-                            {n.title}
-                          </div>
+                    {(() => {
+                      const filteredNews =
+                        newsFilterTag === 'ALL'
+                          ? state.newsItems
+                          : state.newsItems.filter(
+                              (n) => n.tag === newsFilterTag
+                            );
+                      return filteredNews.length === 0 ? (
+                        <div className="py-6 text-xs sm:text-sm text-slate-500">
+                          {isLoadingNews
+                            ? 'កំពុងទាញ និងបកប្រែព័ត៌មានសេដ្ឋកិច្ចផ្ទាល់ជាភាសាខ្មែរ...'
+                            : 'មិនទាន់មានទិន្នន័យព័ត៌មានទេ — សូមចុចប៊ូតុង «ទាញព័ត៌មានផ្ទាល់ (RSS)» ដើម្បីទាញព័ត៌មានថ្មីៗ។'}
                         </div>
-                      ))
-                    )}
+                      ) : (
+                        filteredNews.map((n, idx) => (
+                          <div key={idx} className="py-3 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-blue-600 dark:text-blue-400">
+                                  {n.tag}
+                                </span>
+                                {n.source && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{n.source}</span>
+                                  </>
+                                )}
+                                {n.pubDate && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono">{n.pubDate}</span>
+                                  </>
+                                )}
+                              </div>
+                              {n.link && (
+                                <a
+                                  href={n.link}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                                >
+                                  <span>{t('ប្រភពដើម', 'Source')}</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                            <div className="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100">
+                              {n.title}
+                            </div>
+                            {n.impactNoteKm && (
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                💡 {n.impactNoteKm}
+                              </div>
+                            )}
+                          </div>
+                        ))
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -3537,160 +4449,179 @@ export default function MarketDashboard() {
         )}
       </main>
 
-      {/* Rate Settings Modal — Shows ONLY live fetched data or blank if no data */}
+      {/* Rate Settings Modal — Gated by AdminAuthGuard so only authenticated Owner can override data */}
       {settingsOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <form
-            onSubmit={handleSaveSettings}
-            className="w-full max-w-lg rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-xl"
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-              <div>
-                <h3 className="text-base font-bold">
-                  កែតម្រូវអត្រាប្តូរប្រាក់ តម្លៃមាស និងតម្លៃប្រេងក្នុងស្រុក
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  បង្ហាញតែទិន្នន័យដែលទាញបានចុងក្រោយពីប្រភពផ្ទាល់ (ទុកទទេប្រសិនបើមិនមានទិន្នន័យ)
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          <div className="w-full max-w-lg">
+            <AdminAuthGuard
+              user={user}
+              isOwner={isOwner}
+              authLoading={authLoading}
+              lang={lang}
+              actionTitleKm="កែតម្រូវអត្រាប្តូរប្រាក់ តម្លៃមាស និងតម្លៃប្រេងក្នុងស្រុក (សម្រាប់តែម្ចាស់កម្មវិធី)"
+              actionTitleEn="Manual Data Overrides & Local Rate Settings (Owner Only)"
+              onSignIn={signInWithGoogle}
+              onClose={() => setSettingsOpen(false)}
+            >
+              <form
+                onSubmit={handleSaveSettings}
+                className="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 shadow-xl"
               >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+                <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+                  <div>
+                    <h3 className="text-base font-bold">
+                      {t(
+                        'កែតម្រូវអត្រាប្តូរប្រាក់ តម្លៃមាស និងតម្លៃប្រេងក្នុងស្រុក',
+                        'Override Local Exchange Rates, Gold & Fuel Settings'
+                      )}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {t(
+                        'បង្ហាញតែទិន្នន័យដែលទាញបានចុងក្រោយពីប្រភពផ្ទាល់ (ទុកទទេប្រសិនបើមិនមានទិន្នន័យ)',
+                        'Displays only the latest live fetched values (leave blank if unavailable)'
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen(false)}
+                    className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
 
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div>
-                <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                  ACLEDA Buy (KHR) — ទាញពី ACLEDA
-                </label>
-                <input
-                  type="number"
-                  value={formAcledaBuy}
-                  placeholder="មិនមានទិន្នន័យ (ទទេ)"
-                  onChange={(e) => setFormAcledaBuy(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                  ACLEDA Sell (KHR) — ទាញពី ACLEDA
-                </label>
-                <input
-                  type="number"
-                  value={formAcledaSell}
-                  placeholder="មិនមានទិន្នន័យ (ទទេ)"
-                  onChange={(e) => setFormAcledaSell(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                  ម៉ូយខាងក្រៅ Buy (KHR) — បញ្ចូលដោយដៃ
-                </label>
-                <input
-                  type="number"
-                  value={formMarketBuy}
-                  placeholder="ទទេ (គ្មាន API)"
-                  onChange={(e) => setFormMarketBuy(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                  ម៉ូយខាងក្រៅ Sell (KHR) — បញ្ចូលដោយដៃ
-                </label>
-                <input
-                  type="number"
-                  value={formMarketSell}
-                  placeholder="ទទេ (គ្មាន API)"
-                  onChange={(e) => setFormMarketSell(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                  សាំងធម្មតាកម្ពុជា (រៀល/L)
-                </label>
-                <input
-                  type="number"
-                  value={formKhGas}
-                  placeholder="មិនមានទិន្នន័យ (ទទេ)"
-                  onChange={(e) => setFormKhGas(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                  ម៉ាស៊ូតកម្ពុជា (រៀល/L)
-                </label>
-                <input
-                  type="number"
-                  value={formKhDie}
-                  placeholder="មិនមានទិន្នន័យ (ទទេ)"
-                  onChange={(e) => setFormKhDie(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                  ប្រេងឆៅ Brent ($/bbl) — Yahoo BZ=F
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  value={formBrent}
-                  placeholder="មិនមានទិន្នន័យ (ទទេ)"
-                  onChange={(e) => setFormBrent(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                  ប្រេងឆៅ WTI ($/bbl) — Yahoo CL=F
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  value={formWti}
-                  placeholder="មិនមានទិន្នន័យ (ទទេ)"
-                  onChange={(e) => setFormWti(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
-                />
-              </div>
-              <div className="col-span-2">
-                <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                  គម្លាតឈ្នួល/Premium មាសក្នុងស្រុក ($ ក្នុង 1 តម្លឹង)
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  value={formKhGoldPrem}
-                  onChange={(e) => setFormKhGoldPrem(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
-                />
-              </div>
-            </div>
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      ACLEDA Buy (KHR) — ទាញពី ACLEDA
+                    </label>
+                    <input
+                      type="number"
+                      value={formAcledaBuy}
+                      placeholder="មិនមានទិន្នន័យ (ទទេ)"
+                      onChange={(e) => setFormAcledaBuy(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      ACLEDA Sell (KHR) — ទាញពី ACLEDA
+                    </label>
+                    <input
+                      type="number"
+                      value={formAcledaSell}
+                      placeholder="មិនមានទិន្នន័យ (ទទេ)"
+                      onChange={(e) => setFormAcledaSell(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      ម៉ូយខាងក្រៅ Buy (KHR) — បញ្ចូលដោយដៃ
+                    </label>
+                    <input
+                      type="number"
+                      value={formMarketBuy}
+                      placeholder="ទទេ (គ្មាន API)"
+                      onChange={(e) => setFormMarketBuy(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      ម៉ូយខាងក្រៅ Sell (KHR) — បញ្ចូលដោយដៃ
+                    </label>
+                    <input
+                      type="number"
+                      value={formMarketSell}
+                      placeholder="ទទេ (គ្មាន API)"
+                      onChange={(e) => setFormMarketSell(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      សាំងធម្មតាកម្ពុជា (រៀល/L)
+                    </label>
+                    <input
+                      type="number"
+                      value={formKhGas}
+                      placeholder="មិនមានទិន្នន័យ (ទទេ)"
+                      onChange={(e) => setFormKhGas(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      ម៉ាស៊ូតកម្ពុជា (រៀល/L)
+                    </label>
+                    <input
+                      type="number"
+                      value={formKhDie}
+                      placeholder="មិនមានទិន្នន័យ (ទទេ)"
+                      onChange={(e) => setFormKhDie(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      ប្រេងឆៅ Brent ($/bbl) — Yahoo BZ=F
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={formBrent}
+                      placeholder="មិនមានទិន្នន័យ (ទទេ)"
+                      onChange={(e) => setFormBrent(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      ប្រេងឆៅ WTI ($/bbl) — Yahoo CL=F
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={formWti}
+                      placeholder="មិនមានទិន្នន័យ (ទទេ)"
+                      onChange={(e) => setFormWti(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block text-slate-500 dark:text-slate-400 mb-1">
+                      គម្លាតឈ្នួល/Premium មាសក្នុងស្រុក ($ ក្នុង 1 តម្លឹង)
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={formKhGoldPrem}
+                      onChange={(e) => setFormKhGoldPrem(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-mono tabular-nums"
+                    />
+                  </div>
+                </div>
 
-            <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(false)}
-                className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs sm:text-sm font-medium cursor-pointer"
-              >
-                បោះបង់
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-medium cursor-pointer"
-              >
-                រក្សាទុកការកំណត់
-              </button>
-            </div>
-          </form>
+                <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen(false)}
+                    className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs sm:text-sm font-medium cursor-pointer"
+                  >
+                    {t('បោះបង់', 'Cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-medium cursor-pointer"
+                  >
+                    {t('រក្សាទុកការកំណត់', 'Save Overrides')}
+                  </button>
+                </div>
+              </form>
+            </AdminAuthGuard>
+          </div>
         </div>
       )}
     </div>
