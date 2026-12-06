@@ -1,0 +1,6 @@
+{
+  "name": "ផ្ទាំងគ្រប់គ្រងទីផ្សារ & សេដ្ឋកិច្ចកម្ពុជា",
+  "description": "កម្មវិធីតាមដានអត្រាប្តូរប្រាក់ (USD/KHR) តម្លៃមាសអន្តរជាតិ និងក្នុងស្រុក តម្លៃសាំង និងម៉ាស៊ូត ព្រមទាំងការវិភាគ ICT និងបច្ចេកទេសទីផ្សារ",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

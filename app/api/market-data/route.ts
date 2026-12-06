@@ -1,0 +1,501 @@
+import {NextRequest, NextResponse} from 'next/server';
+
+export interface OHLCPoint {
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+export interface FeedDiagnostics {
+  source: string;
+  status: 'LIVE' | 'NO_DATA';
+  latencyMs: number;
+  detail: string;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs = 6000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: 'application/json, text/html, */*',
+        ...(options.headers || {}),
+      },
+      cache: 'no-store',
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function formatTimeLabel(unixSec: number, tf: string): string {
+  const d = new Date(unixSec * 1000);
+  if (tf === '1h' || tf === '4h') {
+    return `${String(d.getDate()).padStart(2, '0')}/${String(
+      d.getMonth() + 1
+    ).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:00`;
+  }
+  if (tf === '1M') {
+    return `${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+  }
+  return `${String(d.getDate()).padStart(2, '0')}/${String(
+    d.getMonth() + 1
+  ).padStart(2, '0')}`;
+}
+
+function parseYahooChart(
+  chartJson: unknown,
+  tf: string,
+  minValidPrice = 1,
+  maxCandles = 22
+): {
+  regularMarketPrice: number | null;
+  labels: string[];
+  ohlc: OHLCPoint[];
+  closes: number[];
+} {
+  const res = (
+    chartJson as {
+      chart?: {
+        result?: Array<{
+          meta?: {regularMarketPrice?: number};
+          timestamp?: number[];
+          indicators?: {
+            quote?: Array<{
+              open?: Array<number | null>;
+              high?: Array<number | null>;
+              low?: Array<number | null>;
+              close?: Array<number | null>;
+            }>;
+          };
+        }>;
+      };
+    }
+  )?.chart?.result?.[0];
+
+  const rawReg = res?.meta?.regularMarketPrice;
+  const regularMarketPrice =
+    typeof rawReg === 'number' && rawReg >= minValidPrice
+      ? Number(rawReg.toFixed(2))
+      : null;
+
+  const timestamps = res?.timestamp || [];
+  const q = res?.indicators?.quote?.[0];
+  const opens = q?.open || [];
+  const highs = q?.high || [];
+  const lows = q?.low || [];
+  const closes = q?.close || [];
+
+  const rawCandles: Array<{ts: number; c: OHLCPoint}> = [];
+  for (let i = 0; i < timestamps.length; i++) {
+    const o = opens[i];
+    const h = highs[i];
+    const l = lows[i];
+    const c = closes[i];
+    if (
+      typeof o === 'number' &&
+      typeof h === 'number' &&
+      typeof l === 'number' &&
+      typeof c === 'number' &&
+      c >= minValidPrice &&
+      o >= minValidPrice
+    ) {
+      rawCandles.push({
+        ts: timestamps[i],
+        c: {
+          open: Number(o.toFixed(2)),
+          high: Number(Math.max(h, o, c).toFixed(2)),
+          low: Number(Math.min(l, o, c).toFixed(2)),
+          close: Number(c.toFixed(2)),
+        },
+      });
+    }
+  }
+
+  // If 4h requested from 60m Yahoo data, aggregate every 4 hourly candles into 1 4h OHLC candle
+  let processed = rawCandles;
+  if (tf === '4h' && rawCandles.length >= 8) {
+    const grouped: Array<{ts: number; c: OHLCPoint}> = [];
+    for (let i = 0; i < rawCandles.length; i += 4) {
+      const chunk = rawCandles.slice(i, i + 4);
+      if (!chunk.length) continue;
+      grouped.push({
+        ts: chunk[chunk.length - 1].ts,
+        c: {
+          open: chunk[0].c.open,
+          high: Math.max(...chunk.map((x) => x.c.high)),
+          low: Math.min(...chunk.map((x) => x.c.low)),
+          close: chunk[chunk.length - 1].c.close,
+        },
+      });
+    }
+    processed = grouped;
+  }
+
+  const sliced = processed.slice(-maxCandles);
+  return {
+    regularMarketPrice,
+    labels: sliced.map((x) => formatTimeLabel(x.ts, tf)),
+    ohlc: sliced.map((x) => x.c),
+    closes: sliced.map((x) => x.c.close),
+  };
+}
+
+function parseAcledaHtml(html: string): {
+  buy: number | null;
+  sell: number | null;
+  asOf: string | null;
+} {
+  const t1 = html.indexOf('tab-content-1');
+  const scope = t1 !== -1 ? html.slice(t1, t1 + 1200) : html;
+  const m =
+    scope.match(
+      /USD\s*\/\s*KHR<\/td>\s*<td[^>]*>\s*([0-9,]+(?:\.[0-9]+)?)\s*KHR<\/td>\s*<td[^>]*>\s*([0-9,]+(?:\.[0-9]+)?)\s*KHR/i
+    ) ||
+    html.match(
+      /USD\.png[^<]*<\/td>\s*<td>\s*([0-9,]+(?:\.[0-9]+)?)\s*[^<]*<\/td>\s*<td>\s*([0-9,]+(?:\.[0-9]+)?)/i
+    );
+  const dateM = html.match(/The Exchange Rate as of\s*([^<]+)/i);
+  const asOf = dateM
+    ? dateM[1].replace(/&nbsp;/g, ' ').trim()
+    : null;
+  if (m) {
+    const b = Number(m[1].replace(/,/g, ''));
+    const s = Number(m[2].replace(/,/g, ''));
+    if (b > 3000 && s >= b) {
+      return {buy: b, sell: s, asOf};
+    }
+  }
+  return {buy: null, sell: null, asOf: null};
+}
+
+export async function GET(req: NextRequest) {
+  const {searchParams} = new URL(req.url);
+  const tf = searchParams.get('tf') || '1d';
+
+  const diagnostics: Record<string, FeedDiagnostics> = {};
+  const yfInterval =
+    tf === '1h' ? '60m' : tf === '4h' ? '60m' : tf === '1M' ? '1mo' : '1d';
+  const yfRange =
+    tf === '1h' ? '5d' : tf === '4h' ? '10d' : tf === '1M' ? '2y' : '1mo';
+
+  // 1. Fetch International Forex USD/KHR (Spot + Yahoo Finance KHR=X OHLC)
+  let interRate: number | null = null;
+  let rateLabels: string[] = [];
+  let interSeries: number[] = [];
+  let interOhlc: OHLCPoint[] = [];
+  const t0Forex = Date.now();
+
+  try {
+    const [erResp, yfFxResp] = await Promise.allSettled([
+      fetchWithTimeout('https://open.er-api.com/v6/latest/USD'),
+      fetchWithTimeout(
+        `https://query1.finance.yahoo.com/v8/finance/chart/KHR=X?interval=${yfInterval}&range=${yfRange}`
+      ),
+    ]);
+
+    if (yfFxResp.status === 'fulfilled' && yfFxResp.value.ok) {
+      const yfJson = await yfFxResp.value.json();
+      const parsed = parseYahooChart(yfJson, tf, 3500, 20);
+      if (parsed.regularMarketPrice) {
+        interRate = parsed.regularMarketPrice;
+      }
+      if (parsed.ohlc.length > 0) {
+        rateLabels = parsed.labels;
+        interOhlc = parsed.ohlc;
+        interSeries = parsed.closes;
+      }
+    }
+
+    if (erResp.status === 'fulfilled' && erResp.value.ok) {
+      const erJson = await erResp.value.json();
+      if (erJson?.rates?.KHR && Number(erJson.rates.KHR) > 3500) {
+        interRate = Number(Number(erJson.rates.KHR).toFixed(2));
+        if (interOhlc.length > 0) {
+          const last = {...interOhlc[interOhlc.length - 1], close: interRate};
+          if (interRate > last.high) last.high = interRate;
+          if (interRate < last.low) last.low = interRate;
+          interOhlc[interOhlc.length - 1] = last;
+          interSeries[interSeries.length - 1] = interRate;
+        }
+      }
+    }
+  } catch {
+    // leave null if failed
+  }
+
+  diagnostics.forex = {
+    source: 'Yahoo Finance (KHR=X) & ExchangeRate-API',
+    status: interRate !== null ? 'LIVE' : 'NO_DATA',
+    latencyMs: Date.now() - t0Forex,
+    detail:
+      interRate !== null
+        ? `1 USD = ${interRate.toFixed(2)} KHR (${interOhlc.length} ទៀន OHLC)`
+        : 'មិនអាចទាញទិន្នន័យបាន',
+  };
+
+  // 2. Fetch ACLEDA Bank Cambodia Live Buy & Sell Rates (No fake fallback!)
+  let acledaBuy: number | null = null;
+  let acledaSell: number | null = null;
+  let acledaAsOf: string | null = null;
+  let acledaSeries: number[] = [];
+  const t0Acleda = Date.now();
+
+  try {
+    const acResp = await fetchWithTimeout(
+      'https://www.acledabank.com.kh/kh/eng/ps_cmforeignexchange',
+      {},
+      6000
+    );
+    if (acResp.ok) {
+      const html = await acResp.text();
+      const parsed = parseAcledaHtml(html);
+      acledaBuy = parsed.buy;
+      acledaSell = parsed.sell;
+      acledaAsOf = parsed.asOf;
+    }
+  } catch {
+    // leave null if failed
+  }
+
+  if (acledaSell !== null && rateLabels.length > 0) {
+    acledaSeries = rateLabels.map(() => acledaSell as number);
+  }
+
+  diagnostics.acleda = {
+    source: 'ACLEDA Bank Cambodia (ps_cmforeignexchange)',
+    status: acledaBuy !== null && acledaSell !== null ? 'LIVE' : 'NO_DATA',
+    latencyMs: Date.now() - t0Acleda,
+    detail:
+      acledaBuy !== null && acledaSell !== null
+        ? `ទិញ ${acledaBuy.toLocaleString()} ៛ / លក់ ${acledaSell.toLocaleString()} ៛${acledaAsOf ? ` (${acledaAsOf})` : ''}`
+        : 'មិនអាចទាញទិន្នន័យពី ACLEDA បាន',
+  };
+
+  // 3. Fetch Gold XAU/USD + Real OHLC Klines (Binance PAXGUSDT / Yahoo Finance GC=F / Gold-API)
+  let goldOz: number | null = null;
+  let goldLabels: string[] = [];
+  let goldOhlc: OHLCPoint[] = [];
+  let goldSeries: number[] = [];
+  let goldSourceUsed = 'COMEX Gold (GC=F) / Spot XAU';
+  const t0Gold = Date.now();
+
+  try {
+    const tfMap: Record<string, [string, number]> = {
+      '1h': ['1h', 22],
+      '4h': ['4h', 22],
+      '1d': ['1d', 22],
+      '1M': ['1M', 16],
+    };
+    const [bInt, bLim] = tfMap[tf] || ['1d', 22];
+
+    const [binanceResp, yfGoldResp, spotGoldResp] = await Promise.allSettled([
+      fetchWithTimeout(
+        `https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=${bInt}&limit=${bLim}`,
+        {},
+        4500
+      ),
+      fetchWithTimeout(
+        `https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=${yfInterval}&range=${yfRange}`,
+        {},
+        5500
+      ),
+      fetchWithTimeout('https://api.gold-api.com/price/XAU', {}, 4500),
+    ]);
+
+    // Check Binance PAXGUSDT first for high-precision intraday/daily OHLC
+    if (binanceResp.status === 'fulfilled' && binanceResp.value.ok) {
+      const klines = await binanceResp.value.json();
+      if (Array.isArray(klines) && klines.length >= 5) {
+        goldLabels = klines.map((k: [number]) =>
+          formatTimeLabel(Math.floor(k[0] / 1000), tf)
+        );
+        goldOhlc = klines.map(
+          (k: [number, string, string, string, string]) => ({
+            open: Number(Number(k[1]).toFixed(2)),
+            high: Number(Number(k[2]).toFixed(2)),
+            low: Number(Number(k[3]).toFixed(2)),
+            close: Number(Number(k[4]).toFixed(2)),
+          })
+        );
+        goldSeries = goldOhlc.map((c) => c.close);
+        goldOz = goldSeries[goldSeries.length - 1];
+        goldSourceUsed = 'Binance PAXG/USD OHLC';
+      }
+    }
+
+    // If Binance wasn't available, use Yahoo Finance COMEX Gold (GC=F) OHLC
+    if (
+      goldOhlc.length === 0 &&
+      yfGoldResp.status === 'fulfilled' &&
+      yfGoldResp.value.ok
+    ) {
+      const yfJson = await yfGoldResp.value.json();
+      const parsed = parseYahooChart(yfJson, tf, 1000, 22);
+      if (parsed.regularMarketPrice) {
+        goldOz = parsed.regularMarketPrice;
+      }
+      if (parsed.ohlc.length > 0) {
+        goldLabels = parsed.labels;
+        goldOhlc = parsed.ohlc;
+        goldSeries = parsed.closes;
+        goldSourceUsed = 'Yahoo Finance COMEX Gold (GC=F)';
+      }
+    }
+
+    // Overlay latest spot price if gold-api responded
+    if (spotGoldResp.status === 'fulfilled' && spotGoldResp.value.ok) {
+      const gJson = await spotGoldResp.value.json();
+      if (gJson && Number(gJson.price) > 1000) {
+        goldOz = Number(Number(gJson.price).toFixed(2));
+        if (goldOhlc.length > 0) {
+          const last = {...goldOhlc[goldOhlc.length - 1], close: goldOz};
+          if (goldOz > last.high) last.high = goldOz;
+          if (goldOz < last.low) last.low = goldOz;
+          goldOhlc[goldOhlc.length - 1] = last;
+          goldSeries[goldSeries.length - 1] = goldOz;
+        }
+      }
+    }
+  } catch {
+    // leave null if failed
+  }
+
+  diagnostics.gold = {
+    source: goldSourceUsed,
+    status: goldOz !== null ? 'LIVE' : 'NO_DATA',
+    latencyMs: Date.now() - t0Gold,
+    detail:
+      goldOz !== null
+        ? `$${goldOz.toFixed(2)} / oz (${goldOhlc.length} ទៀន OHLC)`
+        : 'មិនអាចទាញទិន្នន័យមាសបាន',
+  };
+
+  // 4. Fetch International Crude Oil (Brent BZ=F & WTI CL=F OHLC) + Cambodia Fuel Prices (GlobalPetrolPrices)
+  let brentOil: number | null = null;
+  let wtiOil: number | null = null;
+  let brentSeries: number[] = [];
+  let brentOhlc: OHLCPoint[] = [];
+  let fuelLabels: string[] = [];
+  let khGasoline: number | null = null;
+  let khDiesel: number | null = null;
+  const t0Oil = Date.now();
+
+  try {
+    const [brentResp, wtiResp, khGasResp, khDieResp] =
+      await Promise.allSettled([
+        fetchWithTimeout(
+          `https://query1.finance.yahoo.com/v8/finance/chart/BZ=F?interval=${yfInterval}&range=${yfRange}`
+        ),
+        fetchWithTimeout(
+          'https://query1.finance.yahoo.com/v8/finance/chart/CL=F?interval=1d&range=5d'
+        ),
+        fetchWithTimeout(
+          'https://www.globalpetrolprices.com/Cambodia/gasoline_prices/'
+        ),
+        fetchWithTimeout(
+          'https://www.globalpetrolprices.com/Cambodia/diesel_prices/'
+        ),
+      ]);
+
+    if (brentResp.status === 'fulfilled' && brentResp.value.ok) {
+      const bJson = await brentResp.value.json();
+      const parsed = parseYahooChart(bJson, tf, 20, 22);
+      if (parsed.regularMarketPrice) {
+        brentOil = parsed.regularMarketPrice;
+      }
+      if (parsed.ohlc.length > 0) {
+        fuelLabels = parsed.labels;
+        brentOhlc = parsed.ohlc;
+        brentSeries = parsed.closes;
+      }
+    }
+
+    if (wtiResp.status === 'fulfilled' && wtiResp.value.ok) {
+      const wJson = await wtiResp.value.json();
+      const wPrice = wJson?.chart?.result?.[0]?.meta?.regularMarketPrice;
+      if (typeof wPrice === 'number' && wPrice > 20) {
+        wtiOil = Number(wPrice.toFixed(2));
+      }
+    }
+
+    if (khGasResp.status === 'fulfilled' && khGasResp.value.ok) {
+      const gasHtml = await khGasResp.value.text();
+      const m = gasHtml.match(
+        /Current price<\/td>\s*<td[^>]*>\s*([0-9,]+(?:\.[0-9]+)?)\s*<\/td>/i
+      );
+      if (m) {
+        const val = Number(m[1].replace(/,/g, ''));
+        if (val >= 2000 && val <= 10000) {
+          khGasoline = Math.round(val);
+        }
+      }
+    }
+
+    if (khDieResp.status === 'fulfilled' && khDieResp.value.ok) {
+      const dieHtml = await khDieResp.value.text();
+      const m = dieHtml.match(
+        /Current price<\/td>\s*<td[^>]*>\s*([0-9,]+(?:\.[0-9]+)?)\s*<\/td>/i
+      );
+      if (m) {
+        const val = Number(m[1].replace(/,/g, ''));
+        if (val >= 2000 && val <= 10000) {
+          khDiesel = Math.round(val);
+        }
+      }
+    }
+  } catch {
+    // leave null if failed
+  }
+
+  diagnostics.oil = {
+    source: 'Yahoo Finance (BZ=F / CL=F) & GlobalPetrolPrices Cambodia',
+    status: brentOil !== null || khGasoline !== null ? 'LIVE' : 'NO_DATA',
+    latencyMs: Date.now() - t0Oil,
+    detail: [
+      brentOil !== null ? `Brent $${brentOil.toFixed(2)}` : null,
+      wtiOil !== null ? `WTI $${wtiOil.toFixed(2)}` : null,
+      khGasoline !== null ? `សាំង ${khGasoline.toLocaleString()}៛` : null,
+      khDiesel !== null ? `ម៉ាស៊ូត ${khDiesel.toLocaleString()}៛` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ') || 'មិនអាចទាញទិន្នន័យប្រេងបាន',
+  };
+
+  return NextResponse.json({
+    ok: true,
+    timestamp: new Date().toISOString(),
+    interRate,
+    rateLabels,
+    interSeries,
+    interOhlc,
+    acledaBuy,
+    acledaSell,
+    acledaAsOf,
+    acledaSeries,
+    goldOz,
+    goldLabels,
+    goldOhlc,
+    goldSeries,
+    brentOil,
+    wtiOil,
+    brentSeries,
+    brentOhlc,
+    fuelLabels,
+    khGasoline,
+    khDiesel,
+    diagnostics,
+    telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN),
+    defaultChatId: process.env.TELEGRAM_CHAT_ID || '',
+  });
+}

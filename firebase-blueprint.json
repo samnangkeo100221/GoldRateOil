@@ -1,0 +1,290 @@
+{
+  "entities": {
+    "ViewerGrant": {
+      "title": "ViewerGrant",
+      "description": "Represents an authenticated user's access role and revocation status in the market tracker.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name of the user.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified email address of the user.",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "description": "Role of the account: owner or viewer.",
+          "enum": ["owner", "viewer"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Access status: active (allowed) or revoked (access denied by owner).",
+          "enum": ["active", "revoked"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial registration."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last status or profile update."
+        }
+      },
+      "required": ["uid", "displayName", "email", "role", "status", "createdAt", "updatedAt"]
+    },
+    "MarketOverride": {
+      "title": "MarketOverride",
+      "description": "Shared local market rates configured by the Owner and viewable by active Viewers.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the Owner who updated the overrides.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "marketBuy": {
+          "type": "number",
+          "description": "Informal street market USD/KHR Buy rate (0 if unset)."
+        },
+        "marketSell": {
+          "type": "number",
+          "description": "Informal street market USD/KHR Sell rate (0 if unset)."
+        },
+        "khGoldPremiumPerTael": {
+          "type": "number",
+          "description": "Cambodia local gold premium per Tael in USD."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["ownerId", "marketBuy", "marketSell", "khGoldPremiumPerTael", "updatedAt"]
+    },
+    "MarketFeedCurrent": {
+      "title": "MarketFeedCurrent",
+      "description": "Real-time latest snapshot of USD/KHR exchange rates, gold prices, and fuel prices synchronized across active clients.",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "description": "UID of the Owner who published the snapshot.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "acledaBuy": {
+          "type": "number",
+          "description": "ACLEDA Bank USD/KHR Buy rate in KHR."
+        },
+        "acledaSell": {
+          "type": "number",
+          "description": "ACLEDA Bank USD/KHR Sell rate in KHR."
+        },
+        "interRate": {
+          "type": "number",
+          "description": "International Forex USD/KHR spot rate in KHR."
+        },
+        "marketBuy": {
+          "type": "number",
+          "description": "Informal street market USD/KHR Buy rate in KHR."
+        },
+        "marketSell": {
+          "type": "number",
+          "description": "Informal street market USD/KHR Sell rate in KHR."
+        },
+        "goldOz": {
+          "type": "number",
+          "description": "International spot Gold XAU/USD per Troy Ounce in USD."
+        },
+        "goldTael": {
+          "type": "number",
+          "description": "Cambodia Gold 24K per Tael (37.5g) in USD."
+        },
+        "goldChi": {
+          "type": "number",
+          "description": "Cambodia Gold 24K per Chi (3.75g) in USD."
+        },
+        "khGasoline": {
+          "type": "number",
+          "description": "Cambodia regular gasoline retail price in KHR/L."
+        },
+        "khDiesel": {
+          "type": "number",
+          "description": "Cambodia diesel retail price in KHR/L."
+        },
+        "brentOil": {
+          "type": "number",
+          "description": "ICE Brent Crude Oil price in USD/bbl."
+        },
+        "wtiOil": {
+          "type": "number",
+          "description": "NYMEX WTI Crude Oil price in USD/bbl."
+        },
+        "timeframe": {
+          "type": "string",
+          "description": "Timeframe of the snapshot.",
+          "enum": ["1h", "4h", "1d", "1M"]
+        },
+        "recordedAtMs": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds for fast client sorting."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp of last update."
+        }
+      },
+      "required": [
+        "authorId",
+        "acledaBuy",
+        "acledaSell",
+        "interRate",
+        "marketBuy",
+        "marketSell",
+        "goldOz",
+        "goldTael",
+        "goldChi",
+        "khGasoline",
+        "khDiesel",
+        "brentOil",
+        "wtiOil",
+        "timeframe",
+        "recordedAtMs",
+        "updatedAt"
+      ]
+    },
+    "MarketSnapshotHistory": {
+      "title": "MarketSnapshotHistory",
+      "description": "Immutable time-series historical record of USD/KHR, gold, and fuel prices indexed by timestamp for historical querying and analysis.",
+      "type": "object",
+      "properties": {
+        "snapshotId": {
+          "type": "string",
+          "description": "Unique document ID matching the path variable.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "description": "UID of the Owner who recorded the historical point.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "acledaBuy": {
+          "type": "number",
+          "description": "ACLEDA Bank USD/KHR Buy rate."
+        },
+        "acledaSell": {
+          "type": "number",
+          "description": "ACLEDA Bank USD/KHR Sell rate."
+        },
+        "interRate": {
+          "type": "number",
+          "description": "International Forex USD/KHR rate."
+        },
+        "goldOz": {
+          "type": "number",
+          "description": "International Gold XAU/USD per oz."
+        },
+        "goldTael": {
+          "type": "number",
+          "description": "Cambodia Gold per Tael (USD)."
+        },
+        "khGasoline": {
+          "type": "number",
+          "description": "Cambodia regular gasoline (KHR/L)."
+        },
+        "khDiesel": {
+          "type": "number",
+          "description": "Cambodia diesel (KHR/L)."
+        },
+        "brentOil": {
+          "type": "number",
+          "description": "ICE Brent Crude Oil (USD/bbl)."
+        },
+        "wtiOil": {
+          "type": "number",
+          "description": "NYMEX WTI Crude Oil (USD/bbl)."
+        },
+        "timeframe": {
+          "type": "string",
+          "description": "Active chart timeframe when recorded.",
+          "enum": ["1h", "4h", "1d", "1M"]
+        },
+        "recordedAtMs": {
+          "type": "number",
+          "description": "Epoch milliseconds for indexed chronological range queries."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable Firestore server timestamp."
+        }
+      },
+      "required": [
+        "snapshotId",
+        "authorId",
+        "acledaBuy",
+        "acledaSell",
+        "interRate",
+        "goldOz",
+        "goldTael",
+        "khGasoline",
+        "khDiesel",
+        "brentOil",
+        "wtiOil",
+        "timeframe",
+        "recordedAtMs",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/viewer_grants/{userId}": {
+      "schema": {
+        "$ref": "#/entities/ViewerGrant"
+      },
+      "description": "Stores user role (owner/viewer) and access status (active/revoked) controlled by the Owner."
+    },
+    "/market_overrides/{configId}": {
+      "schema": {
+        "$ref": "#/entities/MarketOverride"
+      },
+      "description": "Stores shared local market settings configured by the Owner."
+    },
+    "/market_feeds/{feedId}": {
+      "schema": {
+        "$ref": "#/entities/MarketFeedCurrent"
+      },
+      "description": "Stores the latest real-time snapshot of USD/KHR, gold, and fuel prices with server timestamp."
+    },
+    "/market_snapshots/{snapshotId}": {
+      "schema": {
+        "$ref": "#/entities/MarketSnapshotHistory"
+      },
+      "description": "Stores time-series historical snapshots of USD/KHR, gold, and fuel prices ordered by createdAt and recordedAtMs."
+    }
+  }
+}

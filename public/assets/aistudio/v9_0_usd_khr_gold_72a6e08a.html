@@ -1,0 +1,1868 @@
+<!DOCTYPE html>
+<html lang="km" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ផ្ទាំងគ្រប់គ្រងទីផ្សារ &amp; សេដ្ឋកិច្ច V9.0 — USD/KHR &amp; Gold</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Khmer:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'Noto Sans Khmer', 'system-ui', 'sans-serif']
+          }
+        }
+      }
+    };
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <style>
+    body { font-family: 'Inter', 'Noto Sans Khmer', system-ui, sans-serif; }
+    .tab-active { background-color: #2563eb; color: #ffffff; }
+    .glass-card { transition: transform 0.15s ease, box-shadow 0.15s ease; }
+    .glass-card:hover { transform: translateY(-2px); }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 min-h-screen transition-colors duration-200">
+
+  <!-- Toast Notification -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- Top Navigation -->
+  <header class="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-600 to-amber-500 flex items-center justify-center text-white shadow">
+          <i data-lucide="trending-up" class="w-5 h-5"></i>
+        </div>
+        <div>
+          <h1 class="text-base sm:text-lg font-bold tracking-tight">ប្រព័ន្ធវិភាគទីផ្សារ V10.2</h1>
+          <div class="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span id="statusDot" class="inline-block w-2 h-2 rounded-full bg-amber-400"></span>
+            <span id="statusText">ទិន្នន័យគោល (កំពុងភ្ជាប់ API...)</span>
+            <span>•</span>
+            <span id="lastUpdatedText">--:--:--</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button id="btnRefresh" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-medium transition cursor-pointer">
+          <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+          <span>ទាញទិន្នន័យថ្មី</span>
+        </button>
+        <button id="btnAutoRefresh" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs sm:text-sm font-medium transition cursor-pointer" title="បើក/បិទ Auto-Refresh រៀងរាល់ 60 វិនាទី">
+          <i data-lucide="timer" class="w-4 h-4"></i>
+          <span id="autoRefreshLabel">Auto: 60s</span>
+        </button>
+        <button id="btnOpenSettings" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs sm:text-sm font-medium transition cursor-pointer">
+          <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
+          <span class="hidden sm:inline">កំណត់អត្រា</span>
+        </button>
+        <button id="btnThemeToggle" aria-label="Toggle Theme" class="p-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">
+          <i data-lucide="sun" id="themeIcon" class="w-4 h-4"></i>
+        </button>
+      </div>
+    </div>
+  </header>
+
+    <!-- 4-Page Navigation Bar -->
+  <nav class="bg-white/80 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-800">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex flex-wrap gap-2">
+      <a href="#/forex" data-page="forex" class="page-nav-btn px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-blue-600 text-white transition cursor-pointer">💵 អត្រាប្តូរប្រាក់</a>
+      <a href="#/gold" data-page="gold" class="page-nav-btn px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">🥇 តម្លៃមាស</a>
+      <a href="#/fuel" data-page="fuel" class="page-nav-btn px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">⛽ សាំង &amp; ម៉ាស៊ូត</a>
+      <a href="#/info" data-page="info" class="page-nav-btn px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">📰 ព័ត៌មាន</a>
+    </div>
+  </nav>
+
+  <!-- Single-Row Chart & ICT Toolbar (Directly under Header/Nav) -->
+  <div id="chartToolbarSection" class="bg-slate-100/70 dark:bg-slate-900/50 border-b border-slate-200 dark:border-slate-800">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="inline-flex rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-1">
+          <button id="btnChartLine" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-600 text-white transition cursor-pointer">📈 Line</button>
+          <button id="btnChartCandle" class="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 transition cursor-pointer">🕯️ Candlestick</button>
+        </div>
+        <div class="inline-flex rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-1">
+          <button data-tf="1h" class="tf-btn px-2 py-1 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 transition cursor-pointer">1h</button>
+          <button data-tf="4h" class="tf-btn px-2 py-1 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 transition cursor-pointer">4h</button>
+          <button data-tf="1d" class="tf-btn px-2 py-1 rounded-lg text-xs font-semibold bg-blue-600 text-white transition cursor-pointer">1D</button>
+          <button data-tf="1M" class="tf-btn px-2 py-1 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 transition cursor-pointer">1M</button>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button id="btnIctMaster" class="ict-toggle px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer">ICT: បើក</button>
+        <button id="btnIctSweep" class="ict-toggle px-2.5 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer">Liquidity Sweep</button>
+        <button id="btnIctFvg" class="ict-toggle px-2.5 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer">FVG</button>
+        <button id="btnIctKillzone" class="ict-toggle px-2.5 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer">Killzone</button>
+      </div>
+    </div>
+  </div>
+
+  <main class="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+    <!-- Risk & Forecast Banner V10.0 -->
+    <section id="riskForecastBanner" class="rounded-2xl p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <span id="riskLevelBadge" class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">🟢 ហានិភ័យ: 20/100</span>
+        <span id="riskReasonText" class="text-xs sm:text-sm text-slate-600 dark:text-slate-300">ទីផ្សារដំណើរការធម្មតា</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-3 text-xs">
+        <span id="usdForecastBadge" class="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 font-medium">USD: --</span>
+        <span id="goldForecastBadge" class="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 font-medium">Gold: --</span>
+      </div>
+    </section>
+
+    <!-- KPI Cards -->
+    <section id="kpiSection" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      <!-- Card 1: ACLEDA -->
+      <div data-page-group="forex" class="kpi-card glass-card rounded-2xl p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">ACLEDA Bank (USD/KHR)</span>
+          <span class="px-2 py-0.5 text-[11px] rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300">ក្នុងស្រុក</span>
+        </div>
+        <div class="flex items-baseline gap-3">
+          <div>
+            <div class="text-[11px] text-slate-500 dark:text-slate-400">ទិញចូល (Buy)</div>
+            <div id="kpiAcledaBuy" class="text-xl font-bold">4,050</div>
+          </div>
+          <div class="text-slate-300 dark:text-slate-700 text-xl">/</div>
+          <div>
+            <div class="text-[11px] text-slate-500 dark:text-slate-400">លក់ចេញ (Sell)</div>
+            <div id="kpiAcledaSell" class="text-xl font-bold text-blue-600 dark:text-blue-400">4,065</div>
+          </div>
+        </div>
+        <div id="kpiAcledaSpread" class="mt-2 text-xs text-slate-500 dark:text-slate-400">គម្លាត Buy/Sell: 15 KHR</div>
+      </div>
+
+      <!-- Card 2: International Forex -->
+      <div data-page-group="forex" class="kpi-card glass-card rounded-2xl p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">Forex អន្តរជាតិ (USD/KHR)</span>
+          <span id="kpiUsdSignalBadge" class="px-2 py-0.5 text-[11px] rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">WAIT</span>
+        </div>
+        <div id="kpiInterRate" class="text-2xl font-bold">4,060.35 KHR</div>
+        <div id="kpiGapText" class="mt-2 text-xs text-slate-500 dark:text-slate-400">គម្លាតធៀប ACLEDA Sell: -4.65 KHR</div>
+      </div>
+
+      <!-- Card 3: Informal MarketRate -->
+      <div data-page-group="forex" class="kpi-card glass-card rounded-2xl p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs font-semibold uppercase tracking-wider text-purple-600 dark:text-purple-400">ផ្សារក្រៅផ្លូវការ (ម៉ូយ)</span>
+          <span class="px-2 py-0.5 text-[11px] rounded-full bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300">MarketRate</span>
+        </div>
+        <div class="flex items-baseline gap-3">
+          <div>
+            <div class="text-[11px] text-slate-500 dark:text-slate-400">ទិញ</div>
+            <div id="kpiMarketBuy" class="text-xl font-bold">4,052</div>
+          </div>
+          <div class="text-slate-300 dark:text-slate-700 text-xl">/</div>
+          <div>
+            <div class="text-[11px] text-slate-500 dark:text-slate-400">លក់</div>
+            <div id="kpiMarketSell" class="text-xl font-bold text-purple-600 dark:text-purple-400">4,062</div>
+          </div>
+        </div>
+        <div id="kpiMarketVsAcleda" class="mt-2 text-xs text-slate-500 dark:text-slate-400">ធៀប ACLEDA Sell: -3 KHR</div>
+      </div>
+
+      <!-- Card 4: Gold XAU/USD -->
+      <div data-page-group="gold" class="kpi-card glass-card rounded-2xl p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">តម្លៃមាសអន្តរជាតិ (XAU)</span>
+          <span id="kpiGoldRsiBadge" class="px-2 py-0.5 text-[11px] rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">RSI: --</span>
+        </div>
+        <div id="kpiGoldOz" class="text-2xl font-bold text-amber-500">$3,795.15 / oz</div>
+        <div id="kpiGoldKhmer" class="mt-2 text-xs text-slate-500 dark:text-slate-400">≈ $4,575.47 / តម្លឹង • $457.55 / ជី</div>
+      </div>
+
+      <!-- Card 5: Cambodia & Intl Fuel -->
+      <div data-page-group="fuel" class="kpi-card glass-card rounded-2xl p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-xs font-semibold uppercase tracking-wider text-rose-600 dark:text-rose-400">សាំង &amp; ម៉ាស៊ូត (KH / ពិភពលោក)</span>
+          <span id="kpiOilTrendBadge" class="px-2 py-0.5 text-[11px] rounded-full bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300">ប្រេង</span>
+        </div>
+        <div id="kpiFuelKh" class="text-lg font-bold">សាំង 3,800 | ម៉ាស៊ូត 4,650 ៛</div>
+        <div id="kpiFuelIntl" class="mt-2 text-xs text-slate-500 dark:text-slate-400">Brent: $93.38 • WTI: $83.58 / bbl</div>
+      </div>
+    </section>
+
+
+
+    <!-- Charts Section -->
+    <section id="chartsSection" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div data-page-group="forex" class="chart-card lg:col-span-2 rounded-2xl p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-semibold flex items-center gap-2">
+            <i data-lucide="arrow-left-right" class="w-4 h-4 text-blue-500"></i>
+            <span>ក្រាបប្រៀបធៀបអត្រាប្តូរប្រាក់ (ACLEDA Sell vs Forex)</span>
+          </h2>
+          <span id="usdTrendTag" class="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800">និន្នាការ: --</span>
+        </div>
+        <div class="relative h-72">
+          <canvas id="rateChart"></canvas>
+        </div>
+      </div>
+
+      <div data-page-group="gold" class="chart-card rounded-2xl p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-semibold flex items-center gap-2">
+            <i data-lucide="coins" class="w-4 h-4 text-amber-500"></i>
+            <span>ក្រាបតម្លៃមាសអន្តរជាតិ Forex (XAU/USD OHLC)</span>
+          </h2>
+          <div class="flex items-center gap-1.5">
+            <span id="goldKillzoneBadge" class="hidden text-[11px] font-medium px-2 py-0.5 rounded bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300">Killzone</span>
+            <span id="goldTrendTag" class="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800">និន្នាការ: --</span>
+          </div>
+        </div>
+        <div class="relative h-72">
+          <canvas id="goldChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Chart 3: Fuel & Diesel (Cambodia + Brent) -->
+      <div data-page-group="fuel" class="chart-card lg:col-span-2 rounded-2xl p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-semibold flex items-center gap-2">
+            <i data-lucide="fuel" class="w-4 h-4 text-rose-500"></i>
+            <span>ក្រាបតម្លៃសាំង &amp; ម៉ាស៊ូត (កម្ពុជា ៛/L vs Brent $)</span>
+          </h2>
+          <span id="fuelTrendTag" class="text-xs font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800">និន្នាការ: --</span>
+        </div>
+        <div class="relative h-72">
+          <canvas id="fuelChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Chart 4: Cambodia Gold Price (Tael & Chi) -->
+      <div data-page-group="gold" class="chart-card rounded-2xl p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-semibold flex items-center gap-2">
+            <i data-lucide="gem" class="w-4 h-4 text-amber-500"></i>
+            <span>ក្រាបតម្លៃមាសក្នុងប្រទេសកម្ពុជា ($ / តម្លឹង &amp; ជី)</span>
+          </h2>
+          <span id="khGoldTrendTag" class="text-xs font-medium px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">24K កម្ពុជា</span>
+        </div>
+        <div class="relative h-72">
+          <canvas id="khGoldChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Panel 5: Famous Technical Chart Strategies (Full Width, Per-Page) -->
+      <div id="strategyPanelCard" class="lg:col-span-2 rounded-2xl p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h2 class="text-sm font-semibold flex items-center gap-2">
+            <i data-lucide="compass" class="w-4 h-4 text-emerald-500"></i>
+            <span>វិភាគ Chart ដោយយុទ្ធសាស្ត្រល្បីៗ + ICT</span>
+          </h2>
+          <span id="strategyPageBadge" class="px-3 py-1 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold">💵 អត្រាប្តូរប្រាក់ (USD/KHR)</span>
+          <input type="hidden" id="strategyAssetSelect" value="USD" />
+        </div>
+        <div id="strategyConsensusBanner" class="mb-3 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-between text-xs sm:text-sm font-semibold">
+          <span>សំឡេងរួម (Consensus): --</span>
+          <span>--</span>
+        </div>
+        <div id="tradeSetupBox" class="mb-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>
+        <div id="strategyGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs"></div>
+      </div>
+    </section>
+
+    <!-- Interactive Workspace Tabs (Page 4: ព័ត៌មាន) -->
+    <section id="infoWorkspaceSection" class="hidden rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+      <div class="border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex flex-wrap gap-2" role="tablist">
+        <button data-tab="converter" class="tab-btn tab-active px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition cursor-pointer">គណនាប្តូរប្រាក់ &amp; មាស</button>
+        <button data-tab="alerts" class="tab-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">ដាស់តឿនតម្លៃគោលដៅ</button>
+        <button data-tab="portfolio" class="tab-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">គណនាចំណេញ/ខាត (Portfolio)</button>
+        <button data-tab="telegram" class="tab-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">សាកល្បង Telegram Bot</button>
+        <button data-tab="news" class="tab-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">ព័ត៌មាន &amp; ហានិភ័យ</button>
+      </div>
+
+      <!-- Tab 1: Converter -->
+      <div id="tab-converter" class="tab-panel p-4 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div class="space-y-4">
+          <h3 class="text-sm font-semibold text-blue-600 dark:text-blue-400">💵 គណនាប្តូរប្រាក់ USD ⇄ KHR</h3>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label for="convUsdInput" class="block text-xs text-slate-500 dark:text-slate-400 mb-1">ចំនួនដុល្លារ (USD)</label>
+              <input id="convUsdInput" type="number" min="0" step="any" value="1000" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+            <div>
+              <label for="convKhrInput" class="block text-xs text-slate-500 dark:text-slate-400 mb-1">ឬ ចំនួនរៀល (KHR)</label>
+              <input id="convKhrInput" type="number" min="0" step="any" value="4065000" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+            </div>
+          </div>
+          <div id="convCurrencyResults" class="rounded-xl bg-slate-50 dark:bg-slate-800/70 p-3 space-y-1.5 text-xs sm:text-sm"></div>
+        </div>
+
+        <div class="space-y-4">
+          <h3 class="text-sm font-semibold text-amber-600 dark:text-amber-400">🥇 គណនាតម្លៃមាស (oz / តម្លឹង / ជី / ក្រាម)</h3>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label for="convGoldQty" class="block text-xs text-slate-500 dark:text-slate-400 mb-1">បរិមាណមាស</label>
+              <input id="convGoldQty" type="number" min="0" step="any" value="1" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
+            </div>
+            <div>
+              <label for="convGoldUnit" class="block text-xs text-slate-500 dark:text-slate-400 mb-1">ខ្នាត</label>
+              <select id="convGoldUnit" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500">
+                <option value="tael">តម្លឹង (37.5g)</option>
+                <option value="chi">ជី (3.75g)</option>
+                <option value="oz">អោន (31.1035g)</option>
+                <option value="gram">ក្រាម (1g)</option>
+              </select>
+            </div>
+          </div>
+          <div id="convGoldResults" class="rounded-xl bg-slate-50 dark:bg-slate-800/70 p-3 space-y-1.5 text-xs sm:text-sm"></div>
+        </div>
+
+        <div class="space-y-4 md:col-span-2 border-t border-slate-200 dark:border-slate-800 pt-4">
+          <h3 class="text-sm font-semibold text-rose-600 dark:text-rose-400">⛽ គណនាថ្លៃសាំង &amp; ម៉ាស៊ូត (លីត្រ ⇄ រៀល ⇄ ដុល្លារ)</h3>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+            <div>
+              <label for="convFuelLiters" class="block text-xs text-slate-500 dark:text-slate-400 mb-1">បរិមាណ (លីត្រ)</label>
+              <input id="convFuelLiters" type="number" min="0" step="any" value="40" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+            </div>
+            <div>
+              <label for="convFuelType" class="block text-xs text-slate-500 dark:text-slate-400 mb-1">ប្រភេទប្រេង</label>
+              <select id="convFuelType" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
+                <option value="gasoline">សាំងធម្មតា (កម្ពុជា)</option>
+                <option value="diesel">ម៉ាស៊ូត (កម្ពុជា)</option>
+              </select>
+            </div>
+            <div id="convFuelResults" class="rounded-xl bg-slate-50 dark:bg-slate-800/70 p-2.5 text-xs sm:text-sm font-semibold"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Custom Price Alerts -->
+      <div id="tab-alerts" class="tab-panel hidden p-4 sm:p-6 space-y-4">
+        <form id="alertForm" class="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+          <div>
+            <label for="alertAsset" class="block text-xs text-slate-500 dark:text-slate-400 mb-1">ទ្រព្យ</label>
+            <select id="alertAsset" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
+              <option value="GOLD">មាស XAU/USD ($/oz)</option>
+              <option value="ACLEDA_SELL">ACLEDA Sell (KHR)</option>
+              <option value="INTER_USD">Forex អន្តរជាតិ (KHR)</option>
+            </select>
+          </div>
+          <div>
+            <label for="alertCond" class="block text-xs text-slate-500 dark:text-slate-400 mb-1">លក្ខខណ្ឌ</label>
+            <select id="alertCond" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
+              <option value="ABOVE">ឡើងដល់ ឬលើស (&gt;=)</option>
+              <option value="BELOW">ចុះដល់ ឬក្រោម (&lt;=)</option>
+            </select>
+          </div>
+          <div>
+            <label for="alertTarget" class="block text-xs text-slate-500 dark:text-slate-400 mb-1">តម្លៃគោលដៅ</label>
+            <input id="alertTarget" type="number" step="any" required placeholder="ឧ. 3800 ឬ 4070" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+          </div>
+          <button type="submit" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition cursor-pointer">បន្ថែមគោលដៅ</button>
+        </form>
+        <div id="alertList" class="divide-y divide-slate-200 dark:divide-slate-800"></div>
+      </div>
+
+      <!-- Tab 3: Portfolio P/L -->
+      <div id="tab-portfolio" class="tab-panel hidden p-4 sm:p-6 space-y-4">
+        <form id="portfolioForm" class="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+          <div>
+            <label for="pfAsset" class="block text-xs text-slate-500 dark:text-slate-400 mb-1">ប្រភេទ</label>
+            <select id="pfAsset" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm">
+              <option value="GOLD_TAEL">មាស (គិតជាតម្លឹង)</option>
+              <option value="GOLD_OZ">មាស (គិតជា oz)</option>
+              <option value="USD">ដុល្លារ (ធៀប KHR)</option>
+            </select>
+          </div>
+          <div>
+            <label for="pfQty" class="block text-xs text-slate-500 dark:text-slate-400 mb-1">ចំនួន</label>
+            <input id="pfQty" type="number" step="any" min="0.01" required placeholder="ឧ. 2" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+          </div>
+          <div>
+            <label for="pfCost" class="block text-xs text-slate-500 dark:text-slate-400 mb-1">ថ្លៃដើមទិញចូល</label>
+            <input id="pfCost" type="number" step="any" min="0.01" required placeholder="ឧ. 4400 ($) ឬ 4040 (រៀល)" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+          </div>
+          <button type="submit" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium transition cursor-pointer">កត់ត្រាទុន</button>
+        </form>
+        <div id="portfolioSummary" class="text-sm font-semibold"></div>
+        <div id="portfolioList" class="divide-y divide-slate-200 dark:divide-slate-800"></div>
+      </div>
+
+      <!-- Tab 4: Telegram Bot Preview & Simulator -->
+      <div id="tab-telegram" class="tab-panel hidden p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold">📨 គំរូសាររបាយការណ៍ Telegram V9.0</h3>
+            <button id="btnCopyTelegram" class="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-xs font-medium cursor-pointer">
+              <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+              <span>ចម្លងសារ</span>
+            </button>
+          </div>
+          <pre id="telegramPreviewBox" class="whitespace-pre-wrap text-xs leading-relaxed p-4 rounded-xl bg-slate-900 text-emerald-300 border border-slate-800 overflow-x-auto"></pre>
+        </div>
+
+        <div class="space-y-3">
+          <h3 class="text-sm font-semibold">🤖 សាកល្បងពាក្យបញ្ជា Bot (`/rate`, `/gold`, `/calc 500`)</h3>
+          <div class="flex gap-2">
+            <input id="cmdInput" type="text" value="/calc 500" class="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+            <button id="btnRunCmd" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium cursor-pointer">ផ្ញើ</button>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button data-quick-cmd="/rate" class="quick-cmd px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-800 text-xs hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer">/rate</button>
+            <button data-quick-cmd="/gold" class="quick-cmd px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-800 text-xs hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer">/gold</button>
+            <button data-quick-cmd="/calc 500" class="quick-cmd px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-800 text-xs hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer">/calc 500</button>
+            <button data-quick-cmd="/alerts" class="quick-cmd px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-800 text-xs hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer">/alerts</button>
+          </div>
+          <div id="cmdOutput" class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 text-xs sm:text-sm whitespace-pre-wrap min-h-[140px] border border-slate-200 dark:border-slate-700"></div>
+        </div>
+      </div>
+
+      <!-- Tab 5: Impact News & Risk Breakdown -->
+      <div id="tab-news" class="tab-panel hidden p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold">📰 ព័ត៌មានជះឥទ្ធិពលលើមាស ដុល្លារ និងប្រេង</h3>
+            <button id="btnReloadNews" class="px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 text-xs font-medium cursor-pointer">ទាញព័ត៌មាន</button>
+          </div>
+          <div id="impactNewsList" class="space-y-2 text-xs sm:text-sm"></div>
+        </div>
+        <div class="space-y-3">
+          <h3 class="text-sm font-semibold">🚨 ការវិភាគហានិភ័យ &amp; ការព្យាករណ៍ V10.0</h3>
+          <div id="riskBreakdownBox" class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2 text-xs sm:text-sm"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="fixed inset-0 z-40 hidden items-center justify-center bg-black/60 p-4">
+    <div class="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4 shadow-xl">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-bold">⚙️ កែតម្រូវអត្រាក្នុងស្រុក &amp; ផ្សារក្រៅ</h3>
+        <button id="btnCloseSettings" class="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <label for="setAcledaBuy" class="block text-xs text-slate-500 mb-1">ACLEDA Buy (KHR)</label>
+          <input id="setAcledaBuy" type="number" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+        </div>
+        <div>
+          <label for="setAcledaSell" class="block text-xs text-slate-500 mb-1">ACLEDA Sell (KHR)</label>
+          <input id="setAcledaSell" type="number" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+        </div>
+        <div>
+          <label for="setMarketBuy" class="block text-xs text-slate-500 mb-1">ម៉ូយខាងក្រៅ Buy</label>
+          <input id="setMarketBuy" type="number" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+        </div>
+        <div>
+          <label for="setMarketSell" class="block text-xs text-slate-500 mb-1">ម៉ូយខាងក្រៅ Sell</label>
+          <input id="setMarketSell" type="number" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+        </div>
+        <div>
+          <label for="setKhGas" class="block text-xs text-slate-500 mb-1">សាំងកម្ពុជា (រៀល/L)</label>
+          <input id="setKhGas" type="number" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+        </div>
+        <div>
+          <label for="setKhDie" class="block text-xs text-slate-500 mb-1">ម៉ាស៊ូតកម្ពុជា (រៀល/L)</label>
+          <input id="setKhDie" type="number" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+        </div>
+        <div>
+          <label for="setBrent" class="block text-xs text-slate-500 mb-1">Brent Oil ($/bbl)</label>
+          <input id="setBrent" type="number" step="any" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+        </div>
+        <div>
+          <label for="setWti" class="block text-xs text-slate-500 mb-1">WTI Oil ($/bbl)</label>
+          <input id="setWti" type="number" step="any" class="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm" />
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button id="btnCancelSettings" class="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-sm cursor-pointer">បោះបង់</button>
+        <button id="btnSaveSettings" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium cursor-pointer">រក្សាទុក</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = 'market_dashboard_v10_state';
+    const DEFAULT_STATE = {
+      acledaBuy: 4050,
+      acledaSell: 4065,
+      marketBuy: 4052,
+      marketSell: 4062,
+      interRate: 4060.35,
+      goldOz: 3795.15,
+      khGasoline: 3800,
+      khDiesel: 4650,
+      brentOil: 93.38,
+      chartType: 'line',
+      activePage: 'forex',
+      timeframe: '1d',
+      ictEnabled: true,
+      ictShowSweep: true,
+      ictShowFvg: true,
+      ictShowKillzone: true,
+      fuelLabels: ['21/10', '01/11', '11/11', '21/11', '01/12', '05/12'],
+      khGasSeries: [5050, 4850, 4550, 4050, 3800, 3800],
+      khDieSeries: [5550, 5350, 5100, 4900, 4650, 4650],
+      brentSeries: [108.03, 104.20, 101.50, 96.30, 94.10, 93.38],
+      wtiOil: 83.58,
+      newsItems: [
+        { scope: '🇰🇭 ក្នុងស្រុក', tag: '⛽', title: 'ក្រសួងពាណិជ្ជកម្មកម្ពុជាកំណត់តម្លៃសាំងធម្មតា 3,800៛ និងម៉ាស៊ូត 4,650៛/លីត្រ (ថ្ងៃទី 1–11 ធ្នូ)' },
+        { scope: '🇰🇭 ក្នុងស្រុក', tag: '💵', title: 'ធនាគារជាតិ និងធនាគារពាណិជ្ជរក្សាស្ថិរភាពអត្រាប្តូរប្រាក់រៀល-ដុល្លារក្បែរ 4,060៛/ដុល្លារ' },
+        { scope: '🌍 អន្តរជាតិ', tag: '🥇', title: 'តម្លៃមាសអន្តរជាតិ XAU/USD ស្ទុះឡើងដល់ $3,795/oz ខណៈទីផ្សាររង់ចាំទិន្នន័យការងារអាមេរិក' },
+        { scope: '🌍 អន្តរជាតិ', tag: '⛽', title: 'តម្លៃប្រេងឆៅ Brent ធ្លាក់ចុះមកក្បែរ $93.38/ធុង ក្រោយប្រាក់ដុល្លារអាមេរិកឡើងថ្លៃ' }
+      ],
+      rateLabels: ['30/11', '01/12', '02/12', '03/12', '04/12', '05/12'],
+      acledaSeries: [4068, 4055, 4058, 4072, 4065, 4065],
+      interSeries: [4075.00, 3950.50, 3962.13, 4080.00, 4060.35, 4060.35],
+      goldLabels: ['25/11', '26/11', '27/11', '30/11', '01/12', '02/12', '03/12', '04/12'],
+      goldSeries: [3581.41, 3566.45, 3654.08, 3626.54, 3606.08, 3660.07, 3732.56, 3795.15],
+      goldOhlc: [
+        { open: 3553.94, high: 3589.61, low: 3426.73, close: 3581.41 },
+        { open: 3581.41, high: 3607.40, low: 3551.25, close: 3566.45 },
+        { open: 3567.59, high: 3685.56, low: 3557.60, close: 3654.08 },
+        { open: 3655.15, high: 3704.75, low: 3608.54, close: 3626.54 },
+        { open: 3626.65, high: 3677.47, low: 3587.40, close: 3606.08 },
+        { open: 3606.03, high: 3679.93, low: 3570.80, close: 3660.07 },
+        { open: 3660.06, high: 3778.40, low: 3637.79, close: 3732.56 },
+        { open: 3728.15, high: 3796.70, low: 3630.82, close: 3795.15 }
+      ],
+      khGoldPremiumPerTael: 0,
+      alerts: [
+        { id: 'a1', asset: 'GOLD', cond: 'ABOVE', target: 3800 },
+        { id: 'a2', asset: 'ACLEDA_SELL', cond: 'BELOW', target: 4050 }
+      ],
+      portfolio: [
+        { id: 'p1', asset: 'GOLD_TAEL', qty: 1.5, cost: 4420 }
+      ]
+    };
+
+    let state = loadState();
+    let rateChartInstance = null;
+    let goldChartInstance = null;
+    let fuelChartInstance = null;
+    let khGoldChartInstance = null;
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          return Object.assign({}, DEFAULT_STATE, parsed);
+        }
+      } catch (e) {}
+      return JSON.parse(JSON.stringify(DEFAULT_STATE));
+    }
+
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch (e) {}
+    }
+
+    function showToast(msg, type = 'info') {
+      const container = document.getElementById('toastContainer');
+      const el = document.createElement('div');
+      const bg = type === 'success' ? 'bg-emerald-600' : (type === 'warn' ? 'bg-amber-600' : 'bg-slate-800');
+      el.className = ((bg) + ' text-white text-xs sm:text-sm px-4 py-2.5 rounded-xl shadow-lg pointer-events-auto transition-opacity');
+      el.textContent = msg;
+      container.appendChild(el);
+      setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, 2800);
+    }
+
+    function calcEMA(arr, period) {
+      if (!arr.length) return [];
+      const k = 2 / (period + 1);
+      const out = [arr[0]];
+      for (let i = 1; i < arr.length; i++) {
+        out.push(arr[i] * k + out[i - 1] * (1 - k));
+      }
+      return out;
+    }
+
+    function calcRSI(prices, period = 14) {
+      if (prices.length < 2) return 50;
+      const eff = Math.min(period, prices.length - 1);
+      let gains = 0, losses = 0;
+      for (let i = 1; i <= eff; i++) {
+        const d = prices[i] - prices[i - 1];
+        if (d > 0) gains += d; else losses -= d;
+      }
+      let ag = gains / eff, al = losses / eff;
+      for (let i = eff + 1; i < prices.length; i++) {
+        const d = prices[i] - prices[i - 1];
+        ag = (ag * (eff - 1) + (d > 0 ? d : 0)) / eff;
+        al = (al * (eff - 1) + (d < 0 ? -d : 0)) / eff;
+      }
+      return al === 0 ? 100 : 100 - (100 / (1 + ag / al));
+    }
+
+    async function fetchLiveMarketData() {
+      const btn = document.getElementById('btnRefresh');
+      btn.disabled = true;
+      document.getElementById('statusDot').className = 'inline-block w-2 h-2 rounded-full bg-amber-400 animate-pulse';
+      document.getElementById('statusText').textContent = 'កំពុងទាញទិន្នន័យ Live...';
+
+      let liveOk = false;
+      try {
+        const fxResp = await fetch('https://open.er-api.com/v6/latest/USD');
+        if (fxResp.ok) {
+          const fx = await fxResp.json();
+          if (fx && fx.rates && fx.rates.KHR) {
+            state.interRate = Number(fx.rates.KHR);
+            state.interSeries[state.interSeries.length - 1] = Number(state.interRate.toFixed(2));
+            liveOk = true;
+          }
+        }
+      } catch (e) {}
+
+      let goldFetched = false;
+      try {
+        const gResp = await fetch('https://api.gold-api.com/price/XAU');
+        if (gResp.ok) {
+          const g = await gResp.json();
+          if (g && g.price > 500) {
+            state.goldOz = Number(g.price);
+            goldFetched = true;
+          }
+        }
+      } catch (e) {}
+
+      if (!goldFetched) {
+        try {
+          const bResp = await fetch('https://api.binance.com/api/v3/ticker/price?symbol=PAXGUSDT');
+          if (bResp.ok) {
+            const b = await bResp.json();
+            if (b && Number(b.price) > 500) {
+              state.goldOz = Number(b.price);
+              goldFetched = true;
+            }
+          }
+        } catch (e) {}
+      }
+
+      try {
+        const tfMap = { '1h': ['1h', 24], '4h': ['4h', 20], '1d': ['1d', 15], '1M': ['1M', 12] };
+        const [bInt, bLim] = tfMap[state.timeframe] || ['1d', 15];
+        const kResp = await fetch(('https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=' + (bInt) + '&limit=' + (bLim)));
+        if (kResp.ok) {
+          const klines = await kResp.json();
+          if (Array.isArray(klines) && klines.length >= 5) {
+            state.goldLabels = klines.map(k => {
+              const d = new Date(k[0]);
+              if (state.timeframe === '1h' || state.timeframe === '4h') {
+                return String(d.getDate()).padStart(2, '0') + ' ' + String(d.getHours()).padStart(2, '0') + ':00';
+              }
+              if (state.timeframe === '1M') {
+                return String(d.getMonth() + 1).padStart(2, '0') + '/' + d.getFullYear();
+              }
+              return String(d.getDate()).padStart(2, '0') + '/' + String(d.getMonth() + 1).padStart(2, '0');
+            });
+            state.goldOhlc = klines.map(k => ({
+              open: Number(k[1]),
+              high: Number(k[2]),
+              low: Number(k[3]),
+              close: Number(k[4])
+            }));
+            state.goldSeries = state.goldOhlc.map(c => Number(c.close.toFixed(2)));
+            state.goldOz = state.goldSeries[state.goldSeries.length - 1];
+            goldFetched = true;
+          }
+        }
+      } catch (e) {}
+
+      if (goldFetched) {
+        if (state.goldOhlc && state.goldOhlc.length) {
+          const lastC = state.goldOhlc[state.goldOhlc.length - 1];
+          lastC.close = Number(state.goldOz.toFixed(2));
+          if (lastC.close > lastC.high) lastC.high = lastC.close;
+          if (lastC.close < lastC.low) lastC.low = lastC.close;
+        }
+        state.goldSeries[state.goldSeries.length - 1] = Number(state.goldOz.toFixed(2));
+        liveOk = true;
+      }
+
+      saveState();
+      const hashPage = (location.hash || '').replace('#/', '');
+      if (['forex', 'gold', 'fuel', 'info'].includes(hashPage)) state.activePage = hashPage;
+      renderAll();
+      applyPageView(state.activePage);
+
+      const nowStr = new Date().toLocaleTimeString('en-GB');
+      document.getElementById('lastUpdatedText').textContent = nowStr;
+      if (liveOk) {
+        document.getElementById('statusDot').className = 'inline-block w-2 h-2 rounded-full bg-emerald-500';
+        document.getElementById('statusText').textContent = 'Live API បានភ្ជាប់';
+        showToast('បានធ្វើបច្ចុប្បន្នភាពទិន្នន័យ Live រួចរាល់', 'success');
+      } else {
+        document.getElementById('statusDot').className = 'inline-block w-2 h-2 rounded-full bg-amber-500';
+        document.getElementById('statusText').textContent = 'ទិន្នន័យគោល (Offline Fallback)';
+        showToast('មិនអាចភ្ជាប់ API ខាងក្រៅបានទេ កំពុងប្រើទិន្នន័យគោល', 'warn');
+      }
+      btn.disabled = false;
+    }
+
+    function renderKPIs() {
+      document.getElementById('kpiAcledaBuy').textContent = state.acledaBuy.toLocaleString();
+      document.getElementById('kpiAcledaSell').textContent = state.acledaSell.toLocaleString();
+      document.getElementById('kpiAcledaSpread').textContent = ('គម្លាត Buy/Sell: ' + ((state.acledaSell - state.acledaBuy).toFixed(0)) + ' KHR');
+
+      document.getElementById('kpiInterRate').textContent = ((state.interRate.toFixed(2)) + ' KHR');
+      const gap = state.interRate - state.acledaSell;
+      document.getElementById('kpiGapText').textContent = ('គម្លាតធៀប ACLEDA Sell: ' + (gap >= 0 ? '+' : '') + (gap.toFixed(2)) + ' KHR');
+
+      const usdBadge = document.getElementById('kpiUsdSignalBadge');
+      if (gap >= 15) {
+        usdBadge.textContent = '🚀 គួរទិញ';
+        usdBadge.className = 'px-2 py-0.5 text-[11px] rounded-full bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300';
+      } else if (gap <= -10) {
+        usdBadge.textContent = '🔴 គួរលក់';
+        usdBadge.className = 'px-2 py-0.5 text-[11px] rounded-full bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300';
+      } else {
+        usdBadge.textContent = '⚖️ រង់ចាំ';
+        usdBadge.className = 'px-2 py-0.5 text-[11px] rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300';
+      }
+
+      document.getElementById('kpiMarketBuy').textContent = state.marketBuy.toLocaleString();
+      document.getElementById('kpiMarketSell').textContent = state.marketSell.toLocaleString();
+      const mDiff = state.marketSell - state.acledaSell;
+      document.getElementById('kpiMarketVsAcleda').textContent = ('ធៀប ACLEDA Sell: ' + (mDiff >= 0 ? '+' : '') + (mDiff.toFixed(0)) + ' KHR');
+
+      const tael = (state.goldOz / 31.1035) * 37.5;
+      const chi = tael / 10;
+      const rsiGold = calcRSI(state.goldSeries, 14);
+      document.getElementById('kpiGoldOz').textContent = ('$' + (state.goldOz.toFixed(2)) + ' / oz');
+      document.getElementById('kpiGoldKhmer').textContent = ('≈ $' + (tael.toFixed(2)) + ' / តម្លឹង • $' + (chi.toFixed(2)) + ' / ជី');
+      document.getElementById('kpiGoldRsiBadge').textContent = ('RSI: ' + (rsiGold.toFixed(1)) + '%');
+
+      const ema5 = calcEMA(state.goldSeries, 5);
+      const ema20 = calcEMA(state.goldSeries, Math.min(20, state.goldSeries.length));
+      const gUp = ema5[ema5.length - 1] > ema20[ema20.length - 1];
+      document.getElementById('goldTrendTag').textContent = gUp ? 'និន្នាការ: ឡើង 📈' : 'និន្នាការ: ចុះ 📉';
+
+      const usdEma5 = calcEMA(state.acledaSeries, 5);
+      const usdEma20 = calcEMA(state.acledaSeries, state.acledaSeries.length);
+      document.getElementById('usdTrendTag').textContent = usdEma5[usdEma5.length - 1] >= usdEma20[usdEma20.length - 1] ? 'និន្នាការ: ឡើង 📈' : 'និន្នាការ: ចុះ 📉';
+
+      document.getElementById('kpiFuelKh').textContent = ('សាំង ' + (state.khGasoline.toLocaleString()) + ' | ម៉ាស៊ូត ' + (state.khDiesel.toLocaleString()) + ' ៛');
+      document.getElementById('kpiFuelIntl').textContent = ('Brent: $' + (state.brentOil.toFixed(2)) + ' • WTI: $' + (state.wtiOil.toFixed(2)) + ' / bbl');
+
+      function forecastSeries(prices) {
+        const n = prices.length;
+        if (n < 3) return { dir: '⚖️ ថេរ', conf: 50, next: prices[n - 1] || 0 };
+        const e5 = calcEMA(prices, 5), e20 = calcEMA(prices, Math.min(20, n));
+        const e5Last = e5[e5.length - 1], e20Last = e20[e20.length - 1];
+        let sx = 0, sy = 0, sxy = 0, sxx = 0;
+        for (let i = 0; i < n; i++) { sx += i; sy += prices[i]; sxy += i * prices[i]; sxx += i * i; }
+        const slope = (n * sxy - sx * sy) / ((n * sxx - sx * sx) || 1);
+        const next = prices[n - 1] + slope;
+        if (e5Last > e20Last && slope > 0) return { dir: '📈 ឡើង', conf: Math.min(92, Math.round(62 + Math.abs((e5Last - e20Last) / e20Last) * 1500)), next };
+        if (e5Last < e20Last && slope < 0) return { dir: '📉 ចុះ', conf: Math.min(92, Math.round(62 + Math.abs((e5Last - e20Last) / e20Last) * 1500)), next };
+        return { dir: '⚖️ ដើរទន្ទឹម', conf: 55, next };
+      }
+
+      const usdFc = forecastSeries(state.acledaSeries);
+      const goldFc = forecastSeries(state.goldSeries);
+      document.getElementById('usdForecastBadge').textContent = ('USD ព្យាករណ៍: ' + (usdFc.dir) + ' (' + (usdFc.conf) + '%)');
+      document.getElementById('goldForecastBadge').textContent = ('Gold ព្យាករណ៍: ' + (goldFc.dir) + ' (' + (goldFc.conf) + '%) → $' + (goldFc.next.toFixed(2)));
+
+      let riskScore = 20;
+      const reasons = [];
+      if (rsiGold >= 75) { riskScore += 35; reasons.push(('មាស Overbought (RSI ' + (rsiGold.toFixed(0)) + '%)')); }
+      else if (rsiGold <= 25) { riskScore += 30; reasons.push(('មាស Oversold (RSI ' + (rsiGold.toFixed(0)) + '%)')); }
+      if (Math.abs(gap) >= 20) { riskScore += 25; reasons.push(('គម្លាត USD/KHR ធំ (' + (gap.toFixed(1)) + ' ៛)')); }
+      riskScore = Math.min(100, riskScore);
+
+      const rBadge = document.getElementById('riskLevelBadge');
+      if (riskScore >= 70) {
+        rBadge.textContent = ('🔴 ហានិភ័យខ្ពស់: ' + (riskScore) + '/100');
+        rBadge.className = 'px-3 py-1 rounded-full text-xs font-bold bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300';
+      } else if (riskScore >= 45) {
+        rBadge.textContent = ('🟡 ហានិភ័យមធ្យម: ' + (riskScore) + '/100');
+        rBadge.className = 'px-3 py-1 rounded-full text-xs font-bold bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300';
+      } else {
+        rBadge.textContent = ('🟢 ហានិភ័យទាប: ' + (riskScore) + '/100');
+        rBadge.className = 'px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300';
+      }
+      document.getElementById('riskReasonText').textContent = reasons.length ? reasons.join(' • ') : 'ទីផ្សារដំណើរការធម្មតា គ្មានសញ្ញាអាសន្ន';
+
+      document.getElementById('riskBreakdownBox').innerHTML = (' <div>• ពិន្ទុហានិភ័យសរុប: <b>' + (riskScore) + '/100<' + '/b><' + '/div> <div>• Gold RSI (14): <b>' + (rsiGold.toFixed(2)) + '%<' + '/b> | ព្យាករណ៍: <b>' + (goldFc.dir) + ' (' + (goldFc.conf) + '%)<' + '/b><' + '/div> <div>• USD/KHR Gap: <b>' + (gap >= 0 ? '+' : '') + (gap.toFixed(2)) + ' ៛<' + '/b> | ព្យាករណ៍: <b>' + (usdFc.dir) + ' (' + (usdFc.conf) + '%)<' + '/b><' + '/div> <div>• ប្រេង Brent: <b>$' + (state.brentOil.toFixed(2)) + '/bbl<' + '/b> | សាំងកម្ពុជា: <b>' + (state.khGasoline.toLocaleString()) + ' ៛/L<' + '/b><' + '/div> ');
+
+      document.getElementById('impactNewsList').innerHTML = state.newsItems.map(n => (' <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1"> <div class="flex items-center gap-2 text-[11px] font-semibold text-blue-600 dark:text-blue-400"> <span>' + (n.scope || '🌍 អន្តរជាតិ') + '<' + '/span> <' + '/div> <div>' + (n.tag) + ' ' + (n.title) + '<' + '/div> <' + '/div> ')).join('');
+    }
+
+    const candlestickWickPlugin = {
+      id: 'candlestickWickPlugin',
+      beforeDatasetsDraw(chart) {
+        const { ctx, scales } = chart;
+        chart.data.datasets.forEach((ds, idx) => {
+          if (!ds.ohlcData) return;
+          const meta = chart.getDatasetMeta(idx);
+          if (meta.hidden) return;
+          const yScale = scales[ds.yAxisID || 'y'];
+          if (!yScale) return;
+          ctx.save();
+          ctx.lineWidth = 1.5;
+          meta.data.forEach((bar, i) => {
+            const c = ds.ohlcData[i];
+            if (!c) return;
+            const x = bar.x;
+            const yHigh = yScale.getPixelForValue(c.high);
+            const yLow = yScale.getPixelForValue(c.low);
+            ctx.strokeStyle = c.close >= c.open ? '#10b981' : '#ef4444';
+            ctx.beginPath();
+            ctx.moveTo(x, yHigh);
+            ctx.lineTo(x, yLow);
+            ctx.stroke();
+          });
+          ctx.restore();
+        });
+      }
+    };
+    if (typeof Chart !== 'undefined') Chart.register(candlestickWickPlugin);
+
+    function buildOHLC(series, spreadRatio = 0.003) {
+      return series.map((close, i) => {
+        const open = i === 0 ? close * (1 - spreadRatio * 0.3) : series[i - 1];
+        const diff = Math.abs(close - open);
+        const pad = Math.max(diff * 0.4, close * spreadRatio);
+        return {
+          open: Number(open.toFixed(2)),
+          high: Number((Math.max(open, close) + pad).toFixed(2)),
+          low: Number((Math.min(open, close) - pad).toFixed(2)),
+          close: Number(close.toFixed(2))
+        };
+      });
+    }
+
+    function makeCandleDatasets(label, series, yAxisID = 'y', realOhlc = null) {
+      const ohlc = (realOhlc && realOhlc.length === series.length) ? realOhlc : buildOHLC(series);
+      const colors = ohlc.map(c => c.close >= c.open ? '#10b981' : '#ef4444');
+      return [{
+        type: 'bar',
+        label: label + ' (Candle)',
+        ohlcData: ohlc,
+        data: ohlc.map(c => {
+          const lo = Math.min(c.open, c.close);
+          const hi = Math.max(c.open, c.close);
+          return [lo, hi === lo ? lo + Math.max(lo * 0.0008, 0.2) : hi];
+        }),
+        backgroundColor: colors,
+        borderColor: colors,
+        borderWidth: 1,
+        borderRadius: 1,
+        barThickness: 8,
+        minBarLength: 3,
+        yAxisID
+      }];
+    }
+
+    function applyTimeframePreset(tf) {
+      const baseGold = state.goldOz || 3795.15;
+      const baseAc = state.acledaSell || 4065;
+      const baseInter = state.interRate || 4060.35;
+      const baseGas = state.khGasoline || 3800;
+      const baseDie = state.khDiesel || 4650;
+      const baseBrent = state.brentOil || 93.38;
+
+      if (tf === '1h') {
+        state.rateLabels = ['08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00'];
+        state.acledaSeries = [4063, 4063, 4064, 4064, 4065, 4065, 4064, 4065, 4066, 4065, 4065, baseAc];
+        state.interSeries = [4058.2, 4059.1, 4061.4, 4060.8, 4062.0, 4063.5, 4061.9, 4060.2, 4059.5, 4061.1, 4060.7, baseInter];
+        state.goldLabels = ['08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00'];
+        state.goldSeries = [3778.4, 3781.2, 3779.5, 3783.8, 3786.1, 3784.9, 3789.2, 3792.4, 3790.8, 3793.6, 3794.2, baseGold];
+        state.goldOhlc = buildOHLC(state.goldSeries, 0.0018);
+        state.fuelLabels = ['08:00', '10:00', '12:00', '14:00', '16:00', '18:00'];
+        state.khGasSeries = [baseGas, baseGas, baseGas, baseGas, baseGas, baseGas];
+        state.khDieSeries = [baseDie, baseDie, baseDie, baseDie, baseDie, baseDie];
+        state.brentSeries = [93.90, 93.75, 93.62, 93.45, 93.52, baseBrent];
+      } else if (tf === '4h') {
+        state.rateLabels = ['03/12 08h', '03/12 12h', '03/12 16h', '03/12 20h', '04/12 08h', '04/12 12h', '04/12 16h', '04/12 20h', '05/12 08h', '05/12 16h'];
+        state.acledaSeries = [4070, 4072, 4071, 4069, 4067, 4066, 4065, 4065, 4064, baseAc];
+        state.interSeries = [4075.1, 4078.4, 4080.0, 4074.2, 4068.5, 4064.1, 4062.8, 4061.4, 4059.8, baseInter];
+        state.goldLabels = ['03/12 08h', '03/12 12h', '03/12 16h', '03/12 20h', '04/12 08h', '04/12 12h', '04/12 16h', '04/12 20h', '05/12 08h', '05/12 16h'];
+        state.goldSeries = [3688.5, 3710.2, 3732.56, 3741.8, 3755.4, 3768.9, 3782.1, 3791.4, 3793.2, baseGold];
+        state.goldOhlc = buildOHLC(state.goldSeries, 0.0035);
+        state.fuelLabels = ['03/12 08h', '03/12 16h', '04/12 08h', '04/12 16h', '05/12 08h', '05/12 16h'];
+        state.khGasSeries = [3800, 3800, 3800, 3800, 3800, baseGas];
+        state.khDieSeries = [4650, 4650, 4650, 4650, 4650, baseDie];
+        state.brentSeries = [96.30, 95.40, 94.80, 94.15, 93.60, baseBrent];
+      } else if (tf === '1M') {
+        state.rateLabels = ['01/26', '02/26', '03/26', '04/26', '05/26', '06/26', '07/26', '08/26', '09/26', '10/26', '11/26', '12/26'];
+        state.acledaSeries = [4025, 4030, 4038, 4045, 4052, 4060, 4068, 4074, 4070, 4066, 4068, baseAc];
+        state.interSeries = [4018, 4024, 4035, 4041, 4049, 4058, 4065, 4072, 4067, 4062, 4065, baseInter];
+        state.goldLabels = ['01/26', '02/26', '03/26', '04/26', '05/26', '06/26', '07/26', '08/26', '09/26', '10/26', '11/26', '12/26'];
+        state.goldSeries = [3980, 4120, 4250, 4310, 4420, 4490, 4360, 4406, 4180, 3920, 3626.54, baseGold];
+        state.goldOhlc = buildOHLC(state.goldSeries, 0.018);
+        state.fuelLabels = ['07/26', '08/26', '09/26', '10/26', '11/26', '12/26'];
+        state.khGasSeries = [4350, 4550, 4800, 5050, 4050, baseGas];
+        state.khDieSeries = [4600, 4850, 5150, 5550, 4900, baseDie];
+        state.brentSeries = [78.40, 84.20, 96.50, 114.88, 101.20, baseBrent];
+      } else {
+        state.rateLabels = ['29/11', '30/11', '01/12', '02/12', '03/12', '04/12', '05/12'];
+        state.acledaSeries = [4066, 4068, 4055, 4058, 4072, 4065, baseAc];
+        state.interSeries = [3947.87, 4075.00, 3950.50, 3962.13, 4080.00, 4060.35, baseInter];
+        state.goldLabels = ['25/11', '26/11', '27/11', '30/11', '01/12', '02/12', '03/12', '04/12'];
+        state.goldSeries = [3581.41, 3566.45, 3654.08, 3626.54, 3606.08, 3660.07, 3732.56, baseGold];
+        state.goldOhlc = [
+          { open: 3553.94, high: 3589.61, low: 3426.73, close: 3581.41 },
+          { open: 3581.41, high: 3607.40, low: 3551.25, close: 3566.45 },
+          { open: 3567.59, high: 3685.56, low: 3557.60, close: 3654.08 },
+          { open: 3655.15, high: 3704.75, low: 3608.54, close: 3626.54 },
+          { open: 3626.65, high: 3677.47, low: 3587.40, close: 3606.08 },
+          { open: 3606.03, high: 3679.93, low: 3570.80, close: 3660.07 },
+          { open: 3660.06, high: 3778.40, low: 3637.79, close: 3732.56 },
+          { open: 3728.15, high: 3796.70, low: 3630.82, close: baseGold }
+        ];
+        state.fuelLabels = ['21/10', '01/11', '11/11', '21/11', '01/12', '05/12'];
+        state.khGasSeries = [5050, 4850, 4550, 4050, 3800, baseGas];
+        state.khDieSeries = [5550, 5350, 5100, 4900, 4650, baseDie];
+        state.brentSeries = [108.03, 104.20, 101.50, 96.30, 94.10, baseBrent];
+      }
+    }
+
+    function updateTimeframeButtonsUI() {
+      document.querySelectorAll('.tf-btn').forEach(btn => {
+        const active = btn.dataset.tf === state.timeframe;
+        btn.className = active
+          ? 'tf-btn px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-600 text-white transition cursor-pointer'
+          : 'tf-btn px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 transition cursor-pointer';
+      });
+    }
+
+    function updateChartTypeButtonsUI() {
+      updateTimeframeButtonsUI();
+      const isCandle = state.chartType === 'candlestick';
+      const bLine = document.getElementById('btnChartLine');
+      const bCandle = document.getElementById('btnChartCandle');
+      if (bLine && bCandle) {
+        bLine.className = !isCandle
+          ? 'px-3 py-1 rounded-lg text-xs font-semibold bg-blue-600 text-white transition cursor-pointer'
+          : 'px-3 py-1 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 transition cursor-pointer';
+        bCandle.className = isCandle
+          ? 'px-3 py-1 rounded-lg text-xs font-semibold bg-blue-600 text-white transition cursor-pointer'
+          : 'px-3 py-1 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 transition cursor-pointer';
+      }
+    }
+
+    function renderCharts() {
+      updateChartTypeButtonsUI();
+      if (typeof Chart === 'undefined') {
+        const drawSvgFallback = (canvasId, series, color) => {
+          const canvas = document.getElementById(canvasId);
+          if (!canvas || !canvas.parentElement || !series.length) return;
+          const box = canvas.parentElement;
+          let svgEl = box.querySelector('.svg-fallback');
+          if (!svgEl) {
+            svgEl = document.createElement('div');
+            svgEl.className = 'svg-fallback w-full h-full flex items-center justify-center';
+            box.appendChild(svgEl);
+          }
+          canvas.style.display = 'none';
+          const min = Math.min(...series), max = Math.max(...series), span = (max - min) || 1;
+          const pts = series.map((v, i) => {
+            const x = (i / Math.max(1, series.length - 1)) * 560 + 20;
+            const y = 220 - ((v - min) / span) * 180;
+            return ((x.toFixed(1)) + ',' + (y.toFixed(1)));
+          }).join(' ');
+          svgEl.innerHTML = ('<svg viewBox="0 0 600 250" class="w-full h-full"><polyline fill="none" stroke="' + (color) + '" stroke-width="3" points="' + (pts) + '"/><text x="20" y="20" fill="#94a3b8" font-size="12">Min: ' + (min.toFixed(2)) + ' | Max: ' + (max.toFixed(2)) + '<' + '/text><' + '/svg>');
+        };
+        drawSvgFallback('rateChart', state.acledaSeries, '#3b82f6');
+        drawSvgFallback('goldChart', state.goldSeries, '#f59e0b');
+        drawSvgFallback('fuelChart', state.khGasSeries, '#f43f5e');
+        drawSvgFallback('khGoldChart', state.goldSeries.map(oz => (oz / 31.1035) * 37.5), '#f59e0b');
+        renderStrategyAnalysis();
+        return;
+      }
+      const isCandle = state.chartType === 'candlestick';
+      const isDark = document.documentElement.classList.contains('dark');
+      const gridColor = isDark ? 'rgba(148, 163, 184, 0.12)' : 'rgba(15, 23, 42, 0.08)';
+      const textColor = isDark ? '#cbd5e1' : '#475569';
+
+      const ctx1 = document.getElementById('rateChart').getContext('2d');
+      if (rateChartInstance) rateChartInstance.destroy();
+      const rateDs = isCandle
+        ? [
+            ...makeCandleDatasets('ACLEDA Sell', state.acledaSeries),
+            { type: 'line', label: 'Forex អន្តរជាតិ (KHR)', data: state.interSeries, borderColor: '#f59e0b', tension: 0.25, pointRadius: 2 }
+          ]
+        : [
+            { label: 'ACLEDA Sell (KHR)', data: state.acledaSeries, borderColor: '#3b82f6', backgroundColor: 'rgba(59,130,246,0.1)', tension: 0.25, pointRadius: 3 },
+            { label: 'Forex អន្តរជាតិ (KHR)', data: state.interSeries, borderColor: '#ef4444', backgroundColor: 'rgba(239,68,68,0.1)', tension: 0.25, pointRadius: 3 }
+          ];
+      rateChartInstance = new Chart(ctx1, {
+        type: isCandle ? 'bar' : 'line',
+        data: { labels: state.rateLabels, datasets: rateDs },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { labels: { color: textColor, font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label(ctx) {
+                  const ds = ctx.dataset;
+                  if (ds.ohlcData && ds.ohlcData[ctx.dataIndex]) {
+                    const c = ds.ohlcData[ctx.dataIndex];
+                    return ((ds.label) + ': O ' + (c.open) + ' | H ' + (c.high) + ' | L ' + (c.low) + ' | C ' + (c.close));
+                  }
+                  return ((ds.label) + ': ' + (ctx.formattedValue));
+                }
+              }
+            }
+          },
+          scales: {
+            x: { ticks: { color: textColor }, grid: { color: gridColor } },
+            y: { beginAtZero: false, ticks: { color: textColor }, grid: { color: gridColor } }
+          }
+        }
+      });
+
+      const ema5 = calcEMA(state.goldSeries, 5);
+      const ema20 = calcEMA(state.goldSeries, state.goldSeries.length);
+      const bb = calcBollingerSeries(state.goldSeries, 5, 2);
+      const ctx2 = document.getElementById('goldChart').getContext('2d');
+      if (goldChartInstance) goldChartInstance.destroy();
+      const goldDs = isCandle
+        ? [
+            ...makeCandleDatasets('Gold (USD/oz)', state.goldSeries, 'y', state.goldOhlc),
+            { type: 'line', label: 'EMA 5', data: ema5, borderColor: '#3b82f6', borderDash: [4, 4], tension: 0.25, pointRadius: 0 },
+            { type: 'line', label: 'EMA 20', data: ema20, borderColor: '#8b5cf6', borderDash: [2, 2], tension: 0.25, pointRadius: 0 }
+          ]
+        : [
+            { label: 'Gold (USD/oz)', data: state.goldSeries, borderColor: '#f59e0b', backgroundColor: 'rgba(245,158,11,0.15)', fill: true, tension: 0.25, pointRadius: 3 },
+            { label: 'EMA 5', data: ema5, borderColor: '#10b981', borderDash: [4, 4], tension: 0.25, pointRadius: 0 },
+            { label: 'EMA 20', data: ema20, borderColor: '#8b5cf6', borderDash: [2, 2], tension: 0.25, pointRadius: 0 },
+            { label: 'BB Upper', data: bb.upper, borderColor: 'rgba(244,63,94,0.6)', borderDash: [3, 3], tension: 0.25, pointRadius: 0 },
+            { label: 'BB Lower', data: bb.lower, borderColor: 'rgba(56,189,248,0.6)', borderDash: [3, 3], tension: 0.25, pointRadius: 0 }
+          ];
+
+      if (state.ictEnabled && state.goldSeries.length >= 4) {
+        const len = state.goldSeries.length;
+        if (state.ictShowSweep) {
+          const sw = detectLiquiditySweep(state.goldSeries, 2);
+          if (sw.prevHigh > 0) {
+            goldDs.push({ type: 'line', label: 'ICT BSL (High)', data: Array(len).fill(sw.prevHigh), borderColor: '#ec4899', borderDash: [6, 3], pointRadius: 0 });
+            goldDs.push({ type: 'line', label: 'ICT SSL (Low)', data: Array(len).fill(sw.prevLow), borderColor: '#06b6d4', borderDash: [6, 3], pointRadius: 0 });
+          }
+        }
+        if (state.ictShowFvg) {
+          const fv = detectFVG(state.goldSeries, 2);
+          if (fv.fvgHigh !== null) {
+            goldDs.push({ type: 'line', label: 'ICT FVG Top', data: Array(len).fill(fv.fvgHigh), borderColor: 'rgba(168,85,247,0.85)', borderDash: [2, 4], pointRadius: 0 });
+            goldDs.push({ type: 'line', label: 'ICT FVG Bot', data: Array(len).fill(fv.fvgLow), borderColor: 'rgba(168,85,247,0.85)', borderDash: [2, 4], pointRadius: 0 });
+          }
+        }
+      }
+
+      goldChartInstance = new Chart(ctx2, {
+        type: isCandle ? 'bar' : 'line',
+        data: { labels: state.goldLabels, datasets: goldDs },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { labels: { color: textColor, font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label(ctx) {
+                  const ds = ctx.dataset;
+                  if (ds.ohlcData && ds.ohlcData[ctx.dataIndex]) {
+                    const c = ds.ohlcData[ctx.dataIndex];
+                    return ((ds.label) + ': O ' + (c.open) + ' | H ' + (c.high) + ' | L ' + (c.low) + ' | C ' + (c.close));
+                  }
+                  return ((ds.label) + ': ' + (ctx.formattedValue));
+                }
+              }
+            }
+          },
+          scales: {
+            x: { ticks: { color: textColor }, grid: { color: gridColor } },
+            y: { beginAtZero: false, ticks: { color: textColor }, grid: { color: gridColor } }
+          }
+        }
+      });
+
+      const ctx3 = document.getElementById('fuelChart').getContext('2d');
+      if (fuelChartInstance) fuelChartInstance.destroy();
+      const fuelDs = isCandle
+        ? [
+            ...makeCandleDatasets('សាំងកម្ពុជា (៛/L)', state.khGasSeries, 'y'),
+            { type: 'line', label: 'ម៉ាស៊ូតកម្ពុជា (៛/L)', data: state.khDieSeries, borderColor: '#3b82f6', tension: 0.25, pointRadius: 2, yAxisID: 'y' },
+            { type: 'line', label: 'Brent Oil ($/bbl)', data: state.brentSeries, borderColor: '#f59e0b', borderDash: [4, 3], tension: 0.25, pointRadius: 2, yAxisID: 'y1' }
+          ]
+        : [
+            { label: 'សាំងកម្ពុជា (៛/L)', data: state.khGasSeries, borderColor: '#f43f5e', backgroundColor: 'rgba(244,63,94,0.1)', tension: 0.25, pointRadius: 3, yAxisID: 'y' },
+            { label: 'ម៉ាស៊ូតកម្ពុជា (៛/L)', data: state.khDieSeries, borderColor: '#3b82f6', backgroundColor: 'rgba(59,130,246,0.1)', tension: 0.25, pointRadius: 3, yAxisID: 'y' },
+            { label: 'Brent Oil ($/bbl)', data: state.brentSeries, borderColor: '#10b981', borderDash: [4, 3], tension: 0.25, pointRadius: 3, yAxisID: 'y1' }
+          ];
+      fuelChartInstance = new Chart(ctx3, {
+        type: isCandle ? 'bar' : 'line',
+        data: { labels: state.fuelLabels, datasets: fuelDs },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { labels: { color: textColor, font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label(ctx) {
+                  const ds = ctx.dataset;
+                  if (ds.ohlcData && ds.ohlcData[ctx.dataIndex]) {
+                    const c = ds.ohlcData[ctx.dataIndex];
+                    return ((ds.label) + ': O ' + (c.open) + ' | H ' + (c.high) + ' | L ' + (c.low) + ' | C ' + (c.close));
+                  }
+                  return ((ds.label) + ': ' + (ctx.formattedValue));
+                }
+              }
+            }
+          },
+          scales: {
+            x: { ticks: { color: textColor }, grid: { color: gridColor } },
+            y: { type: 'linear', position: 'left', beginAtZero: false, ticks: { color: textColor }, grid: { color: gridColor } },
+            y1: { type: 'linear', position: 'right', beginAtZero: false, ticks: { color: '#10b981' }, grid: { drawOnChartArea: false } }
+          }
+        }
+      });
+
+      const bEma5 = calcEMA(state.brentSeries, 3);
+      const fDown = state.brentSeries[state.brentSeries.length - 1] < bEma5[0];
+      document.getElementById('fuelTrendTag').textContent = fDown ? 'ទំនោរប្រេង: ចុះ 📉' : 'ទំនោរប្រេង: ឡើង 📈';
+
+      const khTaelSeries = state.goldSeries.map(oz => Number((((oz / 31.1035) * 37.5) + (state.khGoldPremiumPerTael || 0)).toFixed(2)));
+      const khChiSeries = khTaelSeries.map(t => Number((t / 10).toFixed(2)));
+      const khTaelOhlc = (state.goldOhlc && state.goldOhlc.length === state.goldSeries.length)
+        ? state.goldOhlc.map(c => ({
+            open: Number((((c.open / 31.1035) * 37.5) + (state.khGoldPremiumPerTael || 0)).toFixed(2)),
+            high: Number((((c.high / 31.1035) * 37.5) + (state.khGoldPremiumPerTael || 0)).toFixed(2)),
+            low: Number((((c.low / 31.1035) * 37.5) + (state.khGoldPremiumPerTael || 0)).toFixed(2)),
+            close: Number((((c.close / 31.1035) * 37.5) + (state.khGoldPremiumPerTael || 0)).toFixed(2))
+          }))
+        : null;
+
+      const ctx4 = document.getElementById('khGoldChart').getContext('2d');
+      if (khGoldChartInstance) khGoldChartInstance.destroy();
+      const khGoldDs = isCandle
+        ? [
+            ...makeCandleDatasets('មាសកម្ពុជា ($/តម្លឹង)', khTaelSeries, 'y', khTaelOhlc),
+            { type: 'line', label: 'មាសកម្ពុជា ($/ជី)', data: khChiSeries, borderColor: '#3b82f6', tension: 0.25, pointRadius: 2, yAxisID: 'y1' }
+          ]
+        : [
+            { label: 'មាសកម្ពុជា ($/តម្លឹង)', data: khTaelSeries, borderColor: '#f59e0b', backgroundColor: 'rgba(245,158,11,0.12)', fill: true, tension: 0.25, pointRadius: 3, yAxisID: 'y' },
+            { label: 'មាសកម្ពុជា ($/ជី)', data: khChiSeries, borderColor: '#3b82f6', borderDash: [4, 3], tension: 0.25, pointRadius: 2, yAxisID: 'y1' }
+          ];
+      khGoldChartInstance = new Chart(ctx4, {
+        type: isCandle ? 'bar' : 'line',
+        data: { labels: state.goldLabels, datasets: khGoldDs },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { labels: { color: textColor, font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label(ctx) {
+                  const ds = ctx.dataset;
+                  if (ds.ohlcData && ds.ohlcData[ctx.dataIndex]) {
+                    const c = ds.ohlcData[ctx.dataIndex];
+                    return ((ds.label) + ': O ' + (c.open) + ' | H ' + (c.high) + ' | L ' + (c.low) + ' | C ' + (c.close));
+                  }
+                  return ((ds.label) + ': ' + (ctx.formattedValue));
+                }
+              }
+            }
+          },
+          scales: {
+            x: { ticks: { color: textColor }, grid: { color: gridColor } },
+            y: { type: 'linear', position: 'left', beginAtZero: false, ticks: { color: textColor }, grid: { color: gridColor } },
+            y1: { type: 'linear', position: 'right', beginAtZero: false, ticks: { color: '#3b82f6' }, grid: { drawOnChartArea: false } }
+          }
+        }
+      });
+      const lastTael = khTaelSeries[khTaelSeries.length - 1] || 0;
+      document.getElementById('khGoldTrendTag').textContent = ('$' + (lastTael.toFixed(0)) + '/តម្លឹង');
+
+      renderStrategyAnalysis();
+    }
+
+    function calcBollingerSeries(prices, period = 5, mult = 2) {
+      const upper = [], lower = [];
+      for (let i = 0; i < prices.length; i++) {
+        const start = Math.max(0, i - period + 1);
+        const slice = prices.slice(start, i + 1);
+        const mean = slice.reduce((a, b) => a + b, 0) / slice.length;
+        const variance = slice.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / slice.length;
+        const std = Math.sqrt(variance);
+        upper.push(Number((mean + mult * std).toFixed(2)));
+        lower.push(Number((mean - mult * std).toFixed(2)));
+      }
+      return { upper, lower };
+    }
+
+    function calcMACD(prices) {
+      const e12 = calcEMA(prices, Math.min(12, prices.length));
+      const e26 = calcEMA(prices, Math.min(26, prices.length));
+      const macdLine = e12.map((v, i) => v - e26[i]);
+      const signalLine = calcEMA(macdLine, Math.min(9, macdLine.length));
+      const lastMacd = macdLine[macdLine.length - 1] || 0;
+      const lastSig = signalLine[signalLine.length - 1] || 0;
+      return { macd: lastMacd, signal: lastSig, hist: lastMacd - lastSig };
+    }
+
+    function detectLiquiditySweep(prices, dec = 2) {
+      const n = prices.length;
+      if (n < 5) return { sig: 'NEUTRAL', desc: 'ទិន្នន័យតិច', prevHigh: 0, prevLow: 0 };
+      const prior = prices.slice(0, n - 2);
+      const prevHigh = Math.max(...prior), prevLow = Math.min(...prior);
+      const pPrev = prices[n - 2], pLast = prices[n - 1];
+      if (pPrev > prevHigh && pLast < prevHigh) return { sig: 'SELL', desc: ('BSL Sweep @ ' + (prevHigh.toFixed(dec))), prevHigh, prevLow };
+      if (pPrev < prevLow && pLast > prevLow) return { sig: 'BUY', desc: ('SSL Sweep @ ' + (prevLow.toFixed(dec))), prevHigh, prevLow };
+      return { sig: 'NEUTRAL', desc: ('BSL: ' + (prevHigh.toFixed(dec)) + ' | SSL: ' + (prevLow.toFixed(dec))), prevHigh, prevLow };
+    }
+
+    function detectFVG(prices, dec = 2) {
+      const n = prices.length;
+      if (n < 4) return { sig: 'NEUTRAL', desc: 'ទិន្នន័យតិច', fvgHigh: null, fvgLow: null };
+      let steps = 0;
+      for (let i = 1; i < n; i++) steps += Math.abs(prices[i] - prices[i - 1]);
+      const avgStep = steps / (n - 1) || 0.01;
+      const pLast = prices[n - 1], disp = pLast - prices[n - 3];
+      if (disp > avgStep * 1.6) {
+        const fvgLow = prices[n - 2], fvgHigh = pLast;
+        return { sig: 'BUY', desc: ('Bullish FVG [' + (fvgLow.toFixed(dec)) + '–' + (fvgHigh.toFixed(dec)) + ']'), fvgHigh, fvgLow };
+      }
+      if (disp < -avgStep * 1.6) {
+        const fvgLow = pLast, fvgHigh = prices[n - 2];
+        return { sig: 'SELL', desc: ('Bearish FVG [' + (fvgLow.toFixed(dec)) + '–' + (fvgHigh.toFixed(dec)) + ']'), fvgHigh, fvgLow };
+      }
+      return { sig: 'NEUTRAL', desc: 'គ្មានចន្លោះ FVG ថ្មី', fvgHigh: null, fvgLow: null };
+    }
+
+    function detectKillzone() {
+      const h = new Date().getHours();
+      if (h >= 14 && h < 17) return { sig: 'BUY', label: 'London Killzone 🔥', desc: 'ម៉ោង 14:00–17:00 (លំហូរលុយខ្លាំង)' };
+      if (h >= 19 && h < 22) return { sig: 'BUY', label: 'NY Killzone 🔥', desc: 'ម៉ោង 19:00–22:00 (លំហូរលុយខ្លាំង)' };
+      return { sig: 'NEUTRAL', label: 'Asian Range', desc: 'ម៉ោងទីផ្សារស្ងប់ (គួររង់ចាំ Breakout)' };
+    }
+
+    function updateIctToggleButtonsUI() {
+      const setCls = (id, active, isMaster = false) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (isMaster) {
+          el.textContent = active ? 'ICT: បើក' : 'ICT: បិទ';
+          el.className = active
+            ? 'ict-toggle px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-purple-500/40 bg-purple-500/15 text-purple-600 dark:text-purple-300 transition cursor-pointer'
+            : 'ict-toggle px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-slate-300 dark:border-slate-700 text-slate-400 transition cursor-pointer';
+        } else {
+          const enabled = state.ictEnabled && active;
+          el.className = enabled
+            ? 'ict-toggle px-2.5 py-1 rounded-lg text-[11px] font-medium border border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-300 transition cursor-pointer'
+            : 'ict-toggle px-2.5 py-1 rounded-lg text-[11px] font-medium border border-slate-300 dark:border-slate-700 text-slate-400 opacity-60 transition cursor-pointer';
+        }
+      };
+      setCls('btnIctMaster', state.ictEnabled, true);
+      setCls('btnIctSweep', state.ictShowSweep);
+      setCls('btnIctFvg', state.ictShowFvg);
+      setCls('btnIctKillzone', state.ictShowKillzone);
+    }
+
+    function renderStrategyAnalysis() {
+      const sel = document.getElementById('strategyAssetSelect');
+      const asset = sel ? sel.value : 'GOLD';
+      const series = asset === 'USD' ? state.acledaSeries : (asset === 'OIL' ? state.brentSeries : state.goldSeries);
+      const last = series[series.length - 1] || 0;
+      const dec = asset === 'USD' ? 0 : 2;
+
+      const e5 = calcEMA(series, 5), e20 = calcEMA(series, Math.min(20, series.length));
+      const emaBull = e5[e5.length - 1] > e20[e20.length - 1];
+      const emaBear = e5[e5.length - 1] < e20[e20.length - 1];
+
+      const bb = calcBollingerSeries(series, Math.min(5, series.length), 2);
+      const bbU = bb.upper[bb.upper.length - 1], bbL = bb.lower[bb.lower.length - 1];
+      let bbSig = 'NEUTRAL', bbNote = ('នៅក្នុងប្រឡោះ (' + (bbL.toFixed(dec)) + ' - ' + (bbU.toFixed(dec)) + ')');
+      if (last >= bbU) { bbSig = 'SELL'; bbNote = ('ប៉ះខ្សែលើ (' + (bbU.toFixed(dec)) + ') — អាចថយចុះ'); }
+      else if (last <= bbL) { bbSig = 'BUY'; bbNote = ('ប៉ះខ្សែក្រោម (' + (bbL.toFixed(dec)) + ') — អាចស្ទុះឡើង'); }
+
+      const macd = calcMACD(series);
+      const macdSig = macd.hist > 0 ? 'BUY' : (macd.hist < 0 ? 'SELL' : 'NEUTRAL');
+      const macdNote = ('Histogram: ' + (macd.hist >= 0 ? '+' : '') + (macd.hist.toFixed(dec)));
+
+      const rsi = calcRSI(series, 14);
+      const sup = Math.min(...series), res = Math.max(...series);
+      let rsiSig = 'NEUTRAL';
+      if (rsi <= 35) rsiSig = 'BUY';
+      else if (rsi >= 70) rsiSig = 'SELL';
+      const rsiNote = ('RSI ' + (rsi.toFixed(1)) + '% | S: ' + (sup.toFixed(dec)) + ' / R: ' + (res.toFixed(dec)));
+
+      updateIctToggleButtonsUI();
+      const items = [
+        { name: '1. Golden/Death Cross (EMA)', sig: emaBull ? 'BUY' : (emaBear ? 'SELL' : 'NEUTRAL'), desc: ('EMA5 ' + (emaBull ? '>' : '<') + ' EMA20') },
+        { name: '2. Bollinger Bands (2σ)', sig: bbSig, desc: bbNote },
+        { name: '3. MACD Momentum', sig: macdSig, desc: macdNote },
+        { name: '4. RSI + Support/Resistance', sig: rsiSig, desc: rsiNote }
+      ];
+
+      const kzBadge = document.getElementById('goldKillzoneBadge');
+      const kzObj = detectKillzone();
+      if (kzBadge) {
+        if (state.ictEnabled && state.ictShowKillzone) {
+          kzBadge.textContent = kzObj.label;
+          kzBadge.classList.remove('hidden');
+        } else {
+          kzBadge.classList.add('hidden');
+        }
+      }
+      if (state.ictEnabled) {
+        if (state.ictShowSweep) {
+          const sw = detectLiquiditySweep(series, dec);
+          items.push({ name: '5. ICT Liquidity Sweep', sig: sw.sig, desc: sw.desc });
+        }
+        if (state.ictShowFvg) {
+          const fv = detectFVG(series, dec);
+          items.push({ name: '6. ICT Fair Value Gap (FVG)', sig: fv.sig, desc: fv.desc });
+        }
+        if (state.ictShowKillzone) {
+          items.push({ name: '7. ICT Killzone Timing', sig: kzObj.sig, desc: ((kzObj.label) + ' — ' + (kzObj.desc)) });
+        }
+      }
+
+      const totalStrat = items.length;
+      let buys = 0, sells = 0;
+      items.forEach(it => { if (it.sig === 'BUY') buys++; else if (it.sig === 'SELL') sells++; });
+
+      const banner = document.getElementById('strategyConsensusBanner');
+      let consensusLabel = '⚖️ រង់ចាំ (NEUTRAL)';
+      let bannerCls = 'mb-3 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-between text-xs sm:text-sm font-semibold';
+      if (buys >= 3) {
+        consensusLabel = ('🚀 STRONG BUY (' + (buys) + '/' + (totalStrat) + ' យុទ្ធសាស្ត្រ)');
+        bannerCls = 'mb-3 px-3 py-2 rounded-xl bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 flex items-center justify-between text-xs sm:text-sm font-semibold';
+      } else if (sells >= 3) {
+        consensusLabel = ('🔴 STRONG SELL (' + (sells) + '/' + (totalStrat) + ' យុទ្ធសាស្ត្រ)');
+        bannerCls = 'mb-3 px-3 py-2 rounded-xl bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300 flex items-center justify-between text-xs sm:text-sm font-semibold';
+      } else if (buys > sells) {
+        consensusLabel = ('📈 ទំនោរទិញ (' + (buys) + '/' + (totalStrat) + ' Bullish)');
+      } else if (sells > buys) {
+        consensusLabel = ('📉 ទំនោរលក់ (' + (sells) + '/' + (totalStrat) + ' Bearish)');
+      }
+      banner.className = bannerCls;
+      banner.innerHTML = ('<span>សំឡេងរួម [' + (state.timeframe.toUpperCase()) + '] (Confluence):<' + '/span><span>' + (consensusLabel) + '<' + '/span>');
+
+      let stepSum = 0;
+      for (let i = 1; i < series.length; i++) stepSum += Math.abs(series[i] - series[i - 1]);
+      const atr = (stepSum / Math.max(1, series.length - 1)) || (last * 0.005);
+      const isBuyBias = buys >= sells;
+      const entry = last;
+      const sl = isBuyBias ? Math.max(sup - atr * 0.3, last - atr * 1.5) : Math.min(res + atr * 0.3, last + atr * 1.5);
+      const risk = Math.abs(entry - sl) || atr;
+      const tp1 = isBuyBias ? entry + risk * 2 : entry - risk * 2;
+      const tp2 = isBuyBias ? entry + risk * 3 : entry - risk * 3;
+      const setupBox = document.getElementById('tradeSetupBox');
+      if (setupBox) {
+        setupBox.innerHTML = (' <div><div class="text-[11px] text-slate-500">🎯 ចំណុចចូល (Entry)<' + '/div><b class="text-blue-500">' + (entry.toFixed(dec)) + '<' + '/b><' + '/div> <div><div class="text-[11px] text-slate-500">🛑 កាត់ខាត (Stop Loss)<' + '/div><b class="text-rose-500">' + (sl.toFixed(dec)) + '<' + '/b><' + '/div> <div><div class="text-[11px] text-slate-500">💰 យកចំណេញ (TP1 1:2)<' + '/div><b class="text-emerald-500">' + (tp1.toFixed(dec)) + '<' + '/b><' + '/div> <div><div class="text-[11px] text-slate-500">🏆 គោលដៅធំ (TP2 1:3)<' + '/div><b class="text-amber-500">' + (tp2.toFixed(dec)) + '<' + '/b><' + '/div> ');
+      }
+
+      document.getElementById('strategyGrid').innerHTML = items.map(it => {
+        const badge = it.sig === 'BUY'
+          ? '<span class="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 font-bold">BUY<' + '/span>'
+          : (it.sig === 'SELL'
+            ? '<span class="px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300 font-bold">SELL<' + '/span>'
+            : '<span class="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold">WAIT<' + '/span>');
+        return (' <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1"> <div class="flex items-center justify-between gap-2"> <span class="font-semibold">' + (it.name) + '<' + '/span> ' + (badge) + ' <' + '/div> <div class="text-[11px] text-slate-500 dark:text-slate-400">' + (it.desc) + '<' + '/div> <' + '/div> ');
+      }).join('');
+    }
+
+    function updateCurrencyConverter(source) {
+      const usdEl = document.getElementById('convUsdInput');
+      const khrEl = document.getElementById('convKhrInput');
+      let usd = Number(usdEl.value) || 0;
+      let khr = Number(khrEl.value) || 0;
+      if (source === 'usd') {
+        khr = usd * state.acledaSell;
+        khrEl.value = khr.toFixed(0);
+      } else if (source === 'khr') {
+        usd = state.acledaSell > 0 ? khr / state.acledaSell : 0;
+        usdEl.value = usd.toFixed(2);
+      }
+      const acBuyTotal = usd * state.acledaBuy;
+      const acSellTotal = usd * state.acledaSell;
+      const mkBuyTotal = usd * state.marketBuy;
+      const interTotal = usd * state.interRate;
+      document.getElementById('convCurrencyResults').innerHTML = (' <div class="flex justify-between"><span>🏦 ACLEDA ទិញចូល (' + (state.acledaBuy) + '):<' + '/span><b>' + (acBuyTotal.toLocaleString('en-US', { maximumFractionDigits: 0 })) + ' KHR<' + '/b><' + '/div> <div class="flex justify-between"><span>🏦 ACLEDA លក់ចេញ (' + (state.acledaSell) + '):<' + '/span><b>' + (acSellTotal.toLocaleString('en-US', { maximumFractionDigits: 0 })) + ' KHR<' + '/b><' + '/div> <div class="flex justify-between"><span>🏪 ម៉ូយខាងក្រៅ (' + (state.marketBuy) + '):<' + '/span><b>' + (mkBuyTotal.toLocaleString('en-US', { maximumFractionDigits: 0 })) + ' KHR<' + '/b><' + '/div> <div class="flex justify-between"><span>🌍 Forex អន្តរជាតិ (' + (state.interRate.toFixed(2)) + '):<' + '/span><b>' + (interTotal.toLocaleString('en-US', { maximumFractionDigits: 0 })) + ' KHR<' + '/b><' + '/div> ');
+    }
+
+    function updateGoldConverter() {
+      const qty = Number(document.getElementById('convGoldQty').value) || 0;
+      const unit = document.getElementById('convGoldUnit').value;
+      const pricePerGram = state.goldOz / 31.1035;
+      const gramsMap = { tael: 37.5, chi: 3.75, oz: 31.1035, gram: 1 };
+      const totalGrams = qty * (gramsMap[unit] || 1);
+      const usdVal = totalGrams * pricePerGram;
+      const khrVal = usdVal * state.acledaSell;
+      document.getElementById('convGoldResults').innerHTML = (' <div class="flex justify-between"><span>⚖️ ទម្ងន់សរុប:<' + '/span><b>' + (totalGrams.toFixed(2)) + ' ក្រាម (' + ((totalGrams / 37.5).toFixed(3)) + ' តម្លឹង)<' + '/b><' + '/div> <div class="flex justify-between"><span>💵 តម្លៃជាដុល្លារ:<' + '/span><b class="text-amber-500">$' + (usdVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '<' + '/b><' + '/div> <div class="flex justify-between"><span>🇰🇭 គិតជាប្រាក់រៀល (ACLEDA):<' + '/span><b>' + (khrVal.toLocaleString('en-US', { maximumFractionDigits: 0 })) + ' KHR<' + '/b><' + '/div> ');
+    }
+
+    function renderAlerts() {
+      const list = document.getElementById('alertList');
+      if (!state.alerts.length) {
+        list.innerHTML = '<div class="py-4 text-xs text-slate-500">មិនទាន់មានគោលដៅដាស់តឿននៅឡើយទេ។<' + '/div>';
+        return;
+      }
+      const assetLabels = { GOLD: 'មាស XAU/USD', ACLEDA_SELL: 'ACLEDA Sell', INTER_USD: 'Forex អន្តរជាតិ' };
+      const currentVal = { GOLD: state.goldOz, ACLEDA_SELL: state.acledaSell, INTER_USD: state.interRate };
+      list.innerHTML = state.alerts.map(a => {
+        const cur = currentVal[a.asset] || 0;
+        const triggered = a.cond === 'ABOVE' ? cur >= a.target : cur <= a.target;
+        const badge = triggered
+          ? '<span class="px-2 py-0.5 text-[11px] rounded-full bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300">🔔 ដល់គោលដៅ!<' + '/span>'
+          : '<span class="px-2 py-0.5 text-[11px] rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">⏳ រង់ចាំ<' + '/span>';
+        return (' <div class="py-3 flex items-center justify-between gap-2 text-xs sm:text-sm"> <div class="flex items-center gap-2 flex-wrap"> <b>' + (assetLabels[a.asset]) + '<' + '/b> <span>' + (a.cond === 'ABOVE' ? '≥' : '≤') + ' ' + (a.target) + '<' + '/span> ' + (badge) + ' <' + '/div> <button data-del-alert="' + (a.id) + '" class="text-rose-500 hover:text-rose-600 text-xs font-medium cursor-pointer">លុប<' + '/button> <' + '/div> ');
+      }).join('');
+    }
+
+    function renderPortfolio() {
+      const list = document.getElementById('portfolioList');
+      const sumEl = document.getElementById('portfolioSummary');
+      if (!state.portfolio.length) {
+        sumEl.textContent = '';
+        list.innerHTML = '<div class="py-4 text-xs text-slate-500">មិនទាន់មានទិន្នន័យវិនិយោគនៅឡើយទេ។<' + '/div>';
+        return;
+      }
+      const taelPrice = (state.goldOz / 31.1035) * 37.5;
+      let totalUsdPL = 0;
+      list.innerHTML = state.portfolio.map(p => {
+        let curUnit = 0, label = '', unitStr = '';
+        if (p.asset === 'GOLD_TAEL') { curUnit = taelPrice; label = 'មាស (តម្លឹង)'; unitStr = '$'; }
+        else if (p.asset === 'GOLD_OZ') { curUnit = state.goldOz; label = 'មាស (oz)'; unitStr = '$'; }
+        else { curUnit = state.acledaBuy; label = 'ដុល្លារ (KHR)'; unitStr = 'KHR'; }
+
+        const pl = (curUnit - p.cost) * p.qty;
+        const pct = p.cost > 0 ? ((curUnit - p.cost) / p.cost) * 100 : 0;
+        if (p.asset !== 'USD') totalUsdPL += pl;
+        else totalUsdPL += (state.acledaBuy > 0 ? pl / state.acledaBuy : 0);
+
+        const color = pl >= 0 ? 'text-emerald-500' : 'text-rose-500';
+        return (' <div class="py-3 flex items-center justify-between gap-2 text-xs sm:text-sm"> <div> <b>' + (label) + '<' + '/b> • ចំនួន ' + (p.qty) + ' (ទិញចូល ' + (p.cost.toLocaleString()) + ' ' + (unitStr) + ') <' + '/div> <div class="flex items-center gap-3"> <span class="font-bold ' + (color) + '">' + (pl >= 0 ? '+' : '') + (pl.toLocaleString('en-US', { maximumFractionDigits: 2 })) + ' ' + (unitStr) + ' (' + (pct.toFixed(2)) + '%)<' + '/span> <button data-del-pf="' + (p.id) + '" class="text-rose-500 hover:text-rose-600 text-xs font-medium cursor-pointer">លុប<' + '/button> <' + '/div> <' + '/div> ');
+      }).join('');
+      const sColor = totalUsdPL >= 0 ? 'text-emerald-500' : 'text-rose-500';
+      sumEl.innerHTML = ('សរុបចំណេញ/ខាតប៉ាន់ស្មាន៖ <span class="' + (sColor) + '">' + (totalUsdPL >= 0 ? '+' : '') + '$' + (totalUsdPL.toFixed(2)) + '<' + '/span>');
+    }
+
+    function buildTelegramText() {
+      const gap = state.interRate - state.acledaSell;
+      const tael = (state.goldOz / 31.1035) * 37.5;
+      const chi = tael / 10;
+      const rsi = calcRSI(state.goldSeries, 14);
+      const now = new Date().toLocaleString('en-GB');
+      return [
+        '📊 [របាយការណ៍សេដ្ឋកិច្ច & ទីផ្សារ V10.2]',
+        '----------------------------------',
+        ('🏦 ACLEDA BANK : ទិញ ' + (state.acledaBuy) + ' | លក់ ' + (state.acledaSell) + ' KHR'),
+        ('🏪 ម៉ូយខាងក្រៅ : ទិញ ' + (state.marketBuy) + ' | លក់ ' + (state.marketSell) + ' KHR'),
+        ('🌍 Forex អន្តរជាតិ : ' + (state.interRate.toFixed(2)) + ' KHR'),
+        ('📊 គម្លាត (ACLEDA vs 🌍) : ' + (gap >= 0 ? '+' : '') + (gap.toFixed(2)) + ' KHR'),
+        '----------------------------------',
+        ('🥇 មាសអន្តរជាតិ: $' + (state.goldOz.toFixed(2)) + ' / oz'),
+        ('🏆 ប៉ាន់ស្មានខ្មែរ: $' + (tael.toFixed(2)) + ' / តម្លឹង | $' + (chi.toFixed(2)) + ' / ជី'),
+        ('📊 RSI 14: ' + (rsi.toFixed(2)) + '%'),
+        ('⏰ ម៉ោងរាយការណ៍៖ ' + (now))
+      ].join(String.fromCharCode(10));
+    }
+
+    function runBotCommand(cmdRaw) {
+      const cmd = cmdRaw.trim().toLowerCase();
+      const out = document.getElementById('cmdOutput');
+      if (cmd === '/rate') {
+        out.textContent = ('💵 ACLEDA: ទិញ ' + (state.acledaBuy) + ' | លក់ ' + (state.acledaSell) + ' KHR' + (String.fromCharCode(10)) + '🌍 Forex: ' + (state.interRate.toFixed(2)) + ' KHR' + (String.fromCharCode(10)) + '🏪 ម៉ូយ: ទិញ ' + (state.marketBuy) + ' | លក់ ' + (state.marketSell) + ' KHR');
+      } else if (cmd === '/gold') {
+        const tael = (state.goldOz / 31.1035) * 37.5;
+        out.textContent = ('🥇 មាស: $' + (state.goldOz.toFixed(2)) + '/oz' + (String.fromCharCode(10)) + '🏆 តម្លឹង: $' + (tael.toFixed(2)) + ' | ជី: $' + ((tael / 10).toFixed(2)) + (String.fromCharCode(10)) + '📊 RSI 14: ' + (calcRSI(state.goldSeries, 14).toFixed(2)) + '%');
+      } else if (cmd.startsWith('/calc')) {
+        const amt = parseFloat(cmd.trim().split(' ')[1]) || 100;
+        out.textContent = ('🧮 គណនា $' + (amt) + ':' + (String.fromCharCode(10)) + '• ACLEDA ទិញ: ' + ((amt * state.acledaBuy).toLocaleString()) + ' KHR' + (String.fromCharCode(10)) + '• ACLEDA លក់: ' + ((amt * state.acledaSell).toLocaleString()) + ' KHR' + (String.fromCharCode(10)) + '• ម៉ូយខាងក្រៅ: ' + ((amt * state.marketBuy).toLocaleString()) + ' KHR');
+      } else if (cmd === '/alerts') {
+        out.textContent = state.alerts.length
+          ? state.alerts.map(a => ('• ' + (a.asset) + ' ' + (a.cond === 'ABOVE' ? '≥' : '≤') + ' ' + (a.target))).join(String.fromCharCode(10))
+          : 'គ្មានគោលដៅដាស់តឿនទេ។';
+      } else {
+        out.textContent = 'ពាក្យបញ្ជាដែលគាំទ្រ៖ /rate, /gold, /calc <ចំនួន>, /alerts';
+      }
+    }
+
+    function updateFuelConverter() {
+      const liters = Number(document.getElementById('convFuelLiters').value) || 0;
+      const fType = document.getElementById('convFuelType').value;
+      const priceKhr = fType === 'diesel' ? state.khDiesel : state.khGasoline;
+      const totalKhr = liters * priceKhr;
+      const totalUsd = state.acledaSell > 0 ? totalKhr / state.acledaSell : 0;
+      document.getElementById('convFuelResults').textContent = ((totalKhr.toLocaleString('en-US', { maximumFractionDigits: 0 })) + ' ៛ (≈ $' + (totalUsd.toFixed(2)) + ')');
+    }
+
+    function applyPageView(page) {
+      const valid = ['forex', 'gold', 'fuel', 'info'].includes(page) ? page : 'forex';
+      state.activePage = valid;
+      const isInfo = valid === 'info';
+
+      document.querySelectorAll('.page-nav-btn').forEach(btn => {
+        const active = btn.dataset.page === valid;
+        btn.className = active
+          ? 'page-nav-btn px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-blue-600 text-white transition cursor-pointer'
+          : 'page-nav-btn px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer';
+      });
+
+      document.getElementById('kpiSection').classList.toggle('hidden', isInfo);
+      document.getElementById('chartToolbarSection').classList.toggle('hidden', isInfo);
+      document.getElementById('chartsSection').classList.toggle('hidden', isInfo);
+      document.getElementById('infoWorkspaceSection').classList.toggle('hidden', !isInfo);
+
+      if (!isInfo) {
+        document.querySelectorAll('.kpi-card, .chart-card').forEach(el => {
+          el.classList.toggle('hidden', el.dataset.pageGroup !== valid);
+        });
+        const sel = document.getElementById('strategyAssetSelect');
+        const badge = document.getElementById('strategyPageBadge');
+        if (sel) sel.value = valid === 'gold' ? 'GOLD' : (valid === 'fuel' ? 'OIL' : 'USD');
+        if (badge) {
+          badge.textContent = valid === 'gold'
+            ? '🥇 វិភាគ: តម្លៃមាស (XAU/USD)'
+            : (valid === 'fuel' ? '⛽ វិភាគ: សាំង & ម៉ាស៊ូត (Brent Oil)' : '💵 វិភាគ: អត្រាប្តូរប្រាក់ (USD/KHR)');
+        }
+        saveState();
+        renderCharts();
+      } else {
+        saveState();
+      }
+    }
+
+    function renderAll() {
+      try { renderKPIs(); } catch (e) { console.error('renderKPIs:', e); }
+      try { renderCharts(); } catch (e) { console.error('renderCharts:', e); }
+      try { updateCurrencyConverter('usd'); } catch (e) {}
+      try { updateGoldConverter(); } catch (e) {}
+      try { updateFuelConverter(); } catch (e) {}
+      try { renderAlerts(); } catch (e) {}
+      try { renderPortfolio(); } catch (e) {}
+      try { document.getElementById('telegramPreviewBox').textContent = buildTelegramText(); } catch (e) {}
+    }
+
+    let appInitialized = false;
+    function initDashboardApp() {
+      if (appInitialized) return;
+      appInitialized = true;
+      try { if (typeof lucide !== 'undefined') lucide.createIcons(); } catch (e) {}
+      renderAll();
+      fetchLiveMarketData();
+
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('tab-active', 'text-white'));
+          btn.classList.add('tab-active');
+          document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
+          document.getElementById('tab-' + btn.dataset.tab).classList.remove('hidden');
+        });
+      });
+
+      document.getElementById('btnThemeToggle').addEventListener('click', () => {
+        document.documentElement.classList.toggle('dark');
+        renderCharts();
+      });
+
+      let autoRefreshEnabled = true;
+      let countdownSec = 60;
+      let autoTimer = null;
+
+      function updateAutoBtnUI() {
+        const btn = document.getElementById('btnAutoRefresh');
+        const lbl = document.getElementById('autoRefreshLabel');
+        if (autoRefreshEnabled) {
+          btn.className = 'inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs sm:text-sm font-medium transition cursor-pointer';
+          lbl.textContent = ('Auto: ' + (countdownSec) + 's');
+        } else {
+          btn.className = 'inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400 text-xs sm:text-sm font-medium transition cursor-pointer';
+          lbl.textContent = 'Auto: បិទ';
+        }
+      }
+
+      function startAutoRefreshTimer() {
+        if (autoTimer) {
+          clearInterval(autoTimer);
+          autoTimer = null;
+        }
+        if (!autoRefreshEnabled) {
+          updateAutoBtnUI();
+          return;
+        }
+        countdownSec = 60;
+        updateAutoBtnUI();
+        autoTimer = setInterval(() => {
+          if (!autoRefreshEnabled) return;
+          countdownSec -= 1;
+          if (countdownSec <= 0) {
+            countdownSec = 60;
+            fetchLiveMarketData();
+          }
+          updateAutoBtnUI();
+        }, 1000);
+      }
+
+      document.getElementById('btnRefresh').addEventListener('click', () => {
+        countdownSec = 60;
+        updateAutoBtnUI();
+        fetchLiveMarketData();
+      });
+
+      document.getElementById('btnAutoRefresh').addEventListener('click', () => {
+        autoRefreshEnabled = !autoRefreshEnabled;
+        startAutoRefreshTimer();
+        showToast(autoRefreshEnabled ? 'បានបើក Auto-Refresh រៀងរាល់ 60 វិនាទី' : 'បានបិទ Auto-Refresh', 'info');
+      });
+
+      startAutoRefreshTimer();
+
+
+      const toggleIctProp = (prop) => {
+        if (prop !== 'ictEnabled' && !state.ictEnabled) {
+          state.ictEnabled = true;
+        }
+        state[prop] = !state[prop];
+        saveState();
+        renderCharts();
+      };
+      document.getElementById('btnIctMaster').addEventListener('click', () => toggleIctProp('ictEnabled'));
+      document.getElementById('btnIctSweep').addEventListener('click', () => toggleIctProp('ictShowSweep'));
+      document.getElementById('btnIctFvg').addEventListener('click', () => toggleIctProp('ictShowFvg'));
+      document.getElementById('btnIctKillzone').addEventListener('click', () => toggleIctProp('ictShowKillzone'));
+      document.getElementById('btnChartLine').addEventListener('click', () => {
+        state.chartType = 'line';
+        saveState();
+        renderCharts();
+      });
+      document.getElementById('btnChartCandle').addEventListener('click', () => {
+        state.chartType = 'candlestick';
+        saveState();
+        renderCharts();
+      });
+      document.querySelectorAll('.tf-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.timeframe = btn.dataset.tf;
+          applyTimeframePreset(state.timeframe);
+          saveState();
+          renderCharts();
+          fetchLiveMarketData();
+        });
+      });
+
+      async function translateToKhmer(text) {
+        try {
+          const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=km&dt=t&q=' + encodeURIComponent(text);
+          const tr = await fetch(url);
+          if (tr.ok) {
+            const arr = await tr.json();
+            if (Array.isArray(arr) && Array.isArray(arr[0])) {
+              return arr[0].map(p => p[0]).join('');
+            }
+          }
+        } catch (e) {}
+        return text;
+      }
+
+      document.getElementById('btnReloadNews').addEventListener('click', async () => {
+        showToast('កំពុងទាញ និងបកប្រែព័ត៌មាន...', 'info');
+        const collected = [];
+        const feeds = [
+          { scope: '🇰🇭 ក្នុងស្រុក', url: 'https://news.google.com/rss/search?q=Cambodia+(gold+OR+fuel+OR+exchange+rate+OR+riel)&hl=en-US&gl=KH&ceid=KH:en' },
+          { scope: '🌍 អន្តរជាតិ', url: 'https://news.google.com/rss/search?q=gold+price+OR+oil+price+OR+federal+reserve+USD&hl=en-US&gl=US&ceid=US:en' }
+        ];
+        for (const f of feeds) {
+          try {
+            const r = await fetch('https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(f.url));
+            if (r.ok) {
+              const j = await r.json();
+              if (j && Array.isArray(j.items)) {
+                for (const it of j.items.slice(0, 2)) {
+                  const rawTitle = it.title.split(' - ')[0];
+                  const l = rawTitle.toLowerCase();
+                  const tag = /(oil|brent|opec|fuel|gasoline|diesel)/.test(l) ? '⛽' : (/(gold|xau)/.test(l) ? '🥇' : '💵');
+                  const kmTitle = await translateToKhmer(rawTitle);
+                  collected.push({ scope: f.scope, tag, title: kmTitle });
+                }
+              }
+            }
+          } catch (e) {}
+        }
+        if (collected.length) {
+          state.newsItems = collected;
+          saveState();
+          renderKPIs();
+          showToast('បានទាញ និងបកប្រែព័ត៌មានជាភាសាខ្មែររួចរាល់', 'success');
+        } else {
+          showToast('ប្រើព័ត៌មានគោលបច្ចុប្បន្ន', 'info');
+        }
+      });
+
+      document.getElementById('convUsdInput').addEventListener('input', () => updateCurrencyConverter('usd'));
+      document.getElementById('convKhrInput').addEventListener('input', () => updateCurrencyConverter('khr'));
+      document.getElementById('convGoldQty').addEventListener('input', updateGoldConverter);
+      document.getElementById('convGoldUnit').addEventListener('change', updateGoldConverter);
+      document.getElementById('convFuelLiters').addEventListener('input', updateFuelConverter);
+      document.getElementById('convFuelType').addEventListener('change', updateFuelConverter);
+      document.querySelectorAll('.page-nav-btn').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.preventDefault();
+          location.hash = '#/' + btn.dataset.page;
+          applyPageView(btn.dataset.page);
+        });
+      });
+      window.addEventListener('hashchange', () => {
+        const hp = (location.hash || '').replace('#/', '');
+        if (['forex', 'gold', 'fuel', 'info'].includes(hp)) applyPageView(hp);
+      });
+
+      document.getElementById('alertForm').addEventListener('submit', e => {
+        e.preventDefault();
+        const target = parseFloat(document.getElementById('alertTarget').value);
+        if (isNaN(target) || target <= 0) return;
+        state.alerts.push({
+          id: 'a' + Date.now(),
+          asset: document.getElementById('alertAsset').value,
+          cond: document.getElementById('alertCond').value,
+          target
+        });
+        document.getElementById('alertTarget').value = '';
+        saveState();
+        renderAlerts();
+        showToast('បានបន្ថែមគោលដៅដាស់តឿន', 'success');
+      });
+
+      document.getElementById('alertList').addEventListener('click', e => {
+        const id = e.target.getAttribute('data-del-alert');
+        if (!id) return;
+        state.alerts = state.alerts.filter(a => a.id !== id);
+        saveState();
+        renderAlerts();
+      });
+
+      document.getElementById('portfolioForm').addEventListener('submit', e => {
+        e.preventDefault();
+        const qty = parseFloat(document.getElementById('pfQty').value);
+        const cost = parseFloat(document.getElementById('pfCost').value);
+        if (isNaN(qty) || isNaN(cost) || qty <= 0 || cost <= 0) return;
+        state.portfolio.push({
+          id: 'p' + Date.now(),
+          asset: document.getElementById('pfAsset').value,
+          qty,
+          cost
+        });
+        document.getElementById('pfQty').value = '';
+        document.getElementById('pfCost').value = '';
+        saveState();
+        renderPortfolio();
+        showToast('បានកត់ត្រាទុនវិនិយោគ', 'success');
+      });
+
+      document.getElementById('portfolioList').addEventListener('click', e => {
+        const id = e.target.getAttribute('data-del-pf');
+        if (!id) return;
+        state.portfolio = state.portfolio.filter(p => p.id !== id);
+        saveState();
+        renderPortfolio();
+      });
+
+      document.getElementById('btnCopyTelegram').addEventListener('click', () => {
+        const txt = document.getElementById('telegramPreviewBox').textContent;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(txt).then(() => showToast('បានចម្លងសាររួចរាល់', 'success')).catch(() => fallbackCopy(txt));
+        } else {
+          fallbackCopy(txt);
+        }
+      });
+
+      function fallbackCopy(text) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        showToast('បានចម្លងសាររួចរាល់', 'success');
+      }
+
+      document.getElementById('btnRunCmd').addEventListener('click', () => runBotCommand(document.getElementById('cmdInput').value));
+      document.querySelectorAll('.quick-cmd').forEach(b => {
+        b.addEventListener('click', () => {
+          document.getElementById('cmdInput').value = b.dataset.quickCmd;
+          runBotCommand(b.dataset.quickCmd);
+        });
+      });
+      runBotCommand('/calc 500');
+
+      const modal = document.getElementById('settingsModal');
+      function openModal() {
+        document.getElementById('setAcledaBuy').value = state.acledaBuy;
+        document.getElementById('setAcledaSell').value = state.acledaSell;
+        document.getElementById('setMarketBuy').value = state.marketBuy;
+        document.getElementById('setMarketSell').value = state.marketSell;
+        document.getElementById('setKhGas').value = state.khGasoline;
+        document.getElementById('setKhDie').value = state.khDiesel;
+        document.getElementById('setBrent').value = state.brentOil;
+        document.getElementById('setWti').value = state.wtiOil;
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+      }
+      function closeModal() {
+        modal.classList.add('hidden');
+        modal.classList.remove('flex');
+      }
+      document.getElementById('btnOpenSettings').addEventListener('click', openModal);
+      document.getElementById('btnCloseSettings').addEventListener('click', closeModal);
+      document.getElementById('btnCancelSettings').addEventListener('click', closeModal);
+      document.getElementById('btnSaveSettings').addEventListener('click', () => {
+        const ab = Number(document.getElementById('setAcledaBuy').value);
+        const as = Number(document.getElementById('setAcledaSell').value);
+        const mb = Number(document.getElementById('setMarketBuy').value);
+        const ms = Number(document.getElementById('setMarketSell').value);
+        const kg = Number(document.getElementById('setKhGas').value);
+        const kd = Number(document.getElementById('setKhDie').value);
+        const br = Number(document.getElementById('setBrent').value);
+        const wt = Number(document.getElementById('setWti').value);
+        if (ab > 0 && as >= ab && mb > 0 && ms >= mb) {
+          state.acledaBuy = ab;
+          state.acledaSell = as;
+          state.marketBuy = mb;
+          state.marketSell = ms;
+          if (kg > 0) { state.khGasoline = kg; state.khGasSeries[state.khGasSeries.length - 1] = kg; }
+          if (kd > 0) { state.khDiesel = kd; state.khDieSeries[state.khDieSeries.length - 1] = kd; }
+          if (br > 0) { state.brentOil = br; state.brentSeries[state.brentSeries.length - 1] = br; }
+          if (wt > 0) state.wtiOil = wt;
+          state.acledaSeries[state.acledaSeries.length - 1] = as;
+          saveState();
+          renderAll();
+          closeModal();
+          showToast('បានរក្សាទុកអត្រាថ្មី', 'success');
+        } else {
+          showToast('សូមបញ្ចូលលេខអត្រាឱ្យបានត្រឹមត្រូវ', 'warn');
+        }
+      });
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initDashboardApp);
+    } else {
+      initDashboardApp();
+    }
+    window.addEventListener('load', () => {
+      try {
+        if (typeof Chart !== 'undefined') {
+          try { Chart.register(candlestickWickPlugin); } catch (e) {}
+          renderCharts();
+        }
+        if (typeof lucide !== 'undefined') lucide.createIcons();
+      } catch (e) {}
+    });
+  </script>
+</body>
+</html>
