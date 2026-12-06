@@ -1767,10 +1767,10 @@ export default function MarketDashboard() {
           {/* Zone 2: 4 Concise Single-Line Nav Links */}
           <nav className="hidden lg:flex items-center gap-6 text-sm font-semibold">
             {[
-              {id: 'forex', label: t('អត្រាប្តូរប្រាក់', 'Exchange Rates')},
-              {id: 'gold', label: t('តម្លៃមាស', 'Gold Prices')},
-              {id: 'fuel', label: t('តម្លៃប្រេង', 'Fuel & Oil')},
-              {id: 'info', label: t('ឧបករណ៍ & ព័ត៌មាន', 'Tools & Firestore')},
+              {id: 'forex', label: t('អត្រា', 'Rates')},
+              {id: 'gold', label: t('មាស', 'Gold')},
+              {id: 'fuel', label: t('ប្រេង', 'Fuel')},
+              {id: 'info', label: t('ផ្សេងៗ', 'More')},
             ].map((item) => {
               const active = state.activePage === item.id;
               return (
@@ -1816,12 +1816,16 @@ export default function MarketDashboard() {
       {/* Large Color-Coded Page Navigation Bar & 3-Row Control Toolbar */}
       <div className="bg-slate-100/90 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 space-y-3">
-          {/* Enlarged, Distinctly Color-Coded Page Switcher Bar (Screenshot 194310) */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-white dark:bg-[#0F172A] p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+          {/* Single Horizontal Row (Scroll Bar) Page Switcher: អត្រា, មាស, ប្រេង, ផ្សេងៗ */}
+          <div
+            role="tablist"
+            aria-label="របាប្ដូរទំព័រ"
+            className="flex flex-nowrap items-center gap-2 overflow-x-auto bg-white dark:bg-[#0F172A] p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm"
+          >
             {[
               {
                 id: 'forex',
-                label: t('💱 ប្តូរប្រាក់ (USD/KHR)', '💱 Exchange Rates'),
+                label: t('អត្រា', 'Rates'),
                 activeClass:
                   'bg-indigo-600 text-white shadow-md shadow-indigo-600/25 border-indigo-500',
                 idleClass:
@@ -1829,7 +1833,7 @@ export default function MarketDashboard() {
               },
               {
                 id: 'gold',
-                label: t('🥇 តម្លៃមាស (XAU & តម្លឹង)', '🥇 Gold Prices'),
+                label: t('មាស', 'Gold'),
                 activeClass:
                   'bg-amber-500 text-slate-950 font-extrabold shadow-md shadow-amber-500/25 border-amber-400',
                 idleClass:
@@ -1837,7 +1841,7 @@ export default function MarketDashboard() {
               },
               {
                 id: 'fuel',
-                label: t('⛽ តម្លៃប្រេង (សាំង & Brent)', '⛽ Fuel & Oil'),
+                label: t('ប្រេង', 'Fuel'),
                 activeClass:
                   'bg-teal-600 text-white shadow-md shadow-teal-600/25 border-teal-500',
                 idleClass:
@@ -1845,7 +1849,7 @@ export default function MarketDashboard() {
               },
               {
                 id: 'info',
-                label: t('🛠️ ឧបករណ៍ & សិទ្ធិគណនី', '🛠️ Tools & Access'),
+                label: t('ផ្សេងៗ', 'More'),
                 activeClass:
                   'bg-purple-600 text-white shadow-md shadow-purple-600/25 border-purple-500',
                 idleClass:
@@ -1857,10 +1861,12 @@ export default function MarketDashboard() {
                 <button
                   key={item.id}
                   type="button"
+                  role="tab"
+                  aria-selected={active}
                   onClick={() =>
                     handleSelectPage(item.id as MarketState['activePage'])
                   }
-                  className={`px-4 py-2.5 sm:py-3 rounded-xl text-sm sm:text-base font-bold transition-all border cursor-pointer text-center whitespace-nowrap ${
+                  className={`flex-1 min-w-[78px] shrink-0 px-4 py-2.5 sm:py-3 rounded-xl text-sm sm:text-base font-bold transition-all border cursor-pointer text-center whitespace-nowrap ${
                     active ? item.activeClass : item.idleClass
                   }`}
                 >
