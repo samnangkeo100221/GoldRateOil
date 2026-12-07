@@ -1876,31 +1876,37 @@ export default function MarketDashboard() {
             })}
           </div>
 
-          {/* System Utilities & Live Timestamp Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-              <span className="font-sans">{apiStatusText}</span>
-              <span aria-hidden="true">·</span>
-              <span>
-                {t('ម៉ោងអាប់ដេត', 'Updated')}: {lastUpdatedText}
-              </span>
-            </div>
+          {/* ROW 1: Single Horizontal Row for System Utilities & Timestamp (No multi-line wrapping) */}
+          <div className="flex flex-nowrap items-center justify-between gap-1.5 overflow-x-auto py-0.5">
+            <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
+              {/* Theme Toggle Button */}
+              <button
+                type="button"
+                onClick={handleToggleTheme}
+                aria-label="ប្តូរពណ៌ផ្ទៃ"
+                className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+              >
+                {isDark ? (
+                  <Sun className="w-3.5 h-3.5 text-amber-400" />
+                ) : (
+                  <Moon className="w-3.5 h-3.5 text-slate-700" />
+                )}
+              </button>
 
-            <div className="flex flex-wrap items-center gap-1.5">
               {/* Khmer / English Language Switcher */}
-              <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-0.5">
+              <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-0.5 shrink-0">
                 <button
                   type="button"
                   onClick={() =>
                     updateState((prev) => ({...prev, language: 'km'}))
                   }
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     lang === 'km'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  <Languages className="w-3.5 h-3.5" />
+                  <Languages className="w-3 h-3" />
                   <span>ខ្មែរ</span>
                 </button>
                 <button
@@ -1908,7 +1914,7 @@ export default function MarketDashboard() {
                   onClick={() =>
                     updateState((prev) => ({...prev, language: 'en'}))
                   }
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     lang === 'en'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -1919,19 +1925,19 @@ export default function MarketDashboard() {
               </div>
 
               {/* Mobile vs Desktop View Mode Switcher */}
-              <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-0.5">
+              <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-0.5 shrink-0">
                 <button
                   type="button"
                   onClick={() =>
                     updateState((prev) => ({...prev, viewMode: 'desktop'}))
                   }
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     !isMobileView
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  <Monitor className="w-3.5 h-3.5" />
+                  <Monitor className="w-3 h-3" />
                   <span>Desktop</span>
                 </button>
                 <button
@@ -1939,13 +1945,13 @@ export default function MarketDashboard() {
                   onClick={() =>
                     updateState((prev) => ({...prev, viewMode: 'mobile'}))
                   }
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     isMobileView
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  <Smartphone className="w-3.5 h-3.5" />
+                  <Smartphone className="w-3 h-3" />
                   <span>Mobile</span>
                 </button>
               </div>
@@ -1964,13 +1970,13 @@ export default function MarketDashboard() {
                     'info'
                   );
                 }}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 font-mono tabular-nums ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 font-mono tabular-nums ${
                   autoRefreshEnabled
                     ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
                     : 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
                 }`}
               >
-                <Timer className="w-3.5 h-3.5" />
+                <Timer className="w-3 h-3" />
                 <span>
                   {autoRefreshEnabled ? `Auto: ${countdownSec}s` : 'Auto: បិទ'}
                 </span>
@@ -1983,7 +1989,7 @@ export default function MarketDashboard() {
                   handleSelectPage('info');
                   setActiveInfoTab('access');
                 }}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   isOwner
                     ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                     : user
@@ -1991,13 +1997,13 @@ export default function MarketDashboard() {
                       : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
                 }`}
               >
-                <ShieldCheck className="w-3.5 h-3.5" />
+                <ShieldCheck className="w-3 h-3" />
                 <span>
                   {isOwner
-                    ? 'គណនីម្ចាស់ (Owner)'
+                    ? 'ម្ចាស់ (Owner)'
                     : user
-                      ? 'គណនីអ្នកមើល (Viewer)'
-                      : 'ចូលគណនី / សិទ្ធិ'}
+                      ? 'អ្នកមើល (Viewer)'
+                      : 'គណនី / សិទ្ធិ'}
                 </span>
               </button>
 
@@ -2005,45 +2011,38 @@ export default function MarketDashboard() {
               <button
                 type="button"
                 onClick={handleOpenSettings}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>{t('កំណត់អត្រា (Admin)', 'Rate Overrides (Admin)')}</span>
+                <SlidersHorizontal className="w-3 h-3" />
+                <span>{t('កំណត់អត្រា', 'Admin Rates')}</span>
               </button>
+            </div>
 
-              {/* Theme Toggle Button */}
-              <button
-                type="button"
-                onClick={handleToggleTheme}
-                aria-label="ប្តូរពណ៌ផ្ទៃ"
-                className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
-              >
-                {isDark ? (
-                  <Sun className="w-4 h-4 text-amber-400" />
-                ) : (
-                  <Moon className="w-4 h-4 text-slate-700" />
-                )}
-              </button>
+            {/* Compact Live Timestamp on the Same Row */}
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0 pl-2">
+              <span className="font-sans">{t('ផ្ទាល់ (គ្មានទិន្នន័យគំរូ)', 'Live Only')}</span>
+              <span aria-hidden="true">·</span>
+              <span>{lastUpdatedText}</span>
             </div>
           </div>
 
-          {/* Strictly 3 Horizontal Rows for Chart Type, Timeframes, and ICT Indicators (Screenshot 194303) */}
+          {/* ROW 2: Single Horizontal Scrollable Row Combining Line/Candle + 1h/4h/1D/1M + ICT Toggles */}
           {state.activePage !== 'info' && (
-            <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800/80 flex flex-col gap-2">
-              {/* ROW 1: Line vs Candlestick (2 columns) */}
-              <div className="grid grid-cols-2 gap-1.5 bg-white dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800 max-w-md">
+            <div className="pt-1.5 border-t border-slate-200/80 dark:border-slate-800/80 flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
+              {/* Group A: Line vs Candlestick */}
+              <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-0.5 shrink-0">
                 <button
                   type="button"
                   onClick={() =>
                     updateState((prev) => ({...prev, chartType: 'line'}))
                   }
-                  className={`py-1.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap text-center ${
+                  className={`py-1 px-2.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     state.chartType === 'line'
                       ? 'bg-blue-600 text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  {t('ក្រាបបន្ទាត់ (Line)', 'Line Chart')}
+                  {t('បន្ទាត់ (Line)', 'Line')}
                 </button>
                 <button
                   type="button"
@@ -2053,24 +2052,24 @@ export default function MarketDashboard() {
                       chartType: 'candlestick',
                     }))
                   }
-                  className={`py-1.5 px-3 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap text-center ${
+                  className={`py-1 px-2.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     state.chartType === 'candlestick'
                       ? 'bg-blue-600 text-white shadow-sm'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  {t('ទៀនជប៉ុន (Candlestick)', 'Candlestick')}
+                  {t('ទៀនជប៉ុន (Candle)', 'Candle')}
                 </button>
               </div>
 
-              {/* ROW 2: Timeframes 1h, 4h, 1D, 1M (4 columns on a single horizontal row) */}
-              <div className="grid grid-cols-4 gap-1.5 bg-white dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800 max-w-md font-mono tabular-nums">
+              {/* Group B: Timeframes 1h, 4h, 1D, 1M */}
+              <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-0.5 font-mono tabular-nums shrink-0">
                 {(['1h', '4h', '1d', '1M'] as const).map((tf) => (
                   <button
                     key={tf}
                     type="button"
                     onClick={() => handleSelectTimeframe(tf)}
-                    className={`py-1.5 px-3 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap text-center ${
+                    className={`py-1 px-2.5 rounded-md text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       state.timeframe === tf
                         ? 'bg-blue-600 text-white shadow-sm'
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -2081,12 +2080,12 @@ export default function MarketDashboard() {
                 ))}
               </div>
 
-              {/* ROW 3: ICT Master & All 4 ICT Overlays on a SINGLE horizontal row (5 equal columns, no wrapping to a 4th row) */}
-              <div className="grid grid-cols-5 gap-1.5 max-w-2xl">
+              {/* Group C: ICT Master & Overlays on the Same Horizontal Row */}
+              <div className="inline-flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => handleToggleIct('ictEnabled')}
-                  className={`py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap truncate text-center ${
+                  className={`py-1 px-2.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     state.ictEnabled
                       ? 'border-blue-500/60 bg-blue-600/15 text-blue-600 dark:text-blue-400'
                       : 'border-slate-300 dark:border-slate-700 text-slate-500'
@@ -2097,7 +2096,7 @@ export default function MarketDashboard() {
                 <button
                   type="button"
                   onClick={() => handleToggleIct('ictShowSweep')}
-                  className={`py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap truncate text-center ${
+                  className={`py-1 px-2.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     state.ictEnabled && state.ictShowSweep
                       ? 'border-blue-500/60 bg-blue-600/15 text-blue-600 dark:text-blue-400'
                       : 'border-slate-300 dark:border-slate-700 text-slate-400'
@@ -2108,7 +2107,7 @@ export default function MarketDashboard() {
                 <button
                   type="button"
                   onClick={() => handleToggleIct('ictShowFvg')}
-                  className={`py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap truncate text-center ${
+                  className={`py-1 px-2.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     state.ictEnabled && state.ictShowFvg
                       ? 'border-blue-500/60 bg-blue-600/15 text-blue-600 dark:text-blue-400'
                       : 'border-slate-300 dark:border-slate-700 text-slate-400'
@@ -2119,7 +2118,7 @@ export default function MarketDashboard() {
                 <button
                   type="button"
                   onClick={() => handleToggleIct('ictShowOb')}
-                  className={`py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap truncate text-center ${
+                  className={`py-1 px-2.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     state.ictEnabled && state.ictShowOb
                       ? 'border-blue-500/60 bg-blue-600/15 text-blue-600 dark:text-blue-400'
                       : 'border-slate-300 dark:border-slate-700 text-slate-400'
@@ -2130,7 +2129,7 @@ export default function MarketDashboard() {
                 <button
                   type="button"
                   onClick={() => handleToggleIct('ictShowKillzone')}
-                  className={`py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap truncate text-center ${
+                  className={`py-1 px-2.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     state.ictEnabled && state.ictShowKillzone
                       ? 'border-blue-500/60 bg-blue-600/15 text-blue-600 dark:text-blue-400'
                       : 'border-slate-300 dark:border-slate-700 text-slate-400'
