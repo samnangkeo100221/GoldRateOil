@@ -1,4 +1,4 @@
-import type {Metadata} from 'next';
+import type {Metadata, Viewport} from 'next';
 import {Plus_Jakarta_Sans, Noto_Sans_Khmer, JetBrains_Mono} from 'next/font/google';
 import './globals.css';
 
@@ -20,19 +20,38 @@ const jetbrainsMono = JetBrains_Mono({
   variable: '--font-mono',
 });
 
+export const viewport: Viewport = {
+  themeColor: '#0D253F',
+  width: 'device-width',
+  initialScale: 1,
+};
+
 export const metadata: Metadata = {
-  title: 'ផ្ទាំងគ្រប់គ្រងទីផ្សារ & សេដ្ឋកិច្ចកម្ពុជា',
+  title: 'សំណាង បូរិន តាមដានទីផ្សារ',
   description:
     'កម្មវិធីតាមដានអត្រាប្តូរប្រាក់ (USD/KHR) តម្លៃមាសអន្តរជាតិ និងក្នុងស្រុក តម្លៃសាំង និងម៉ាស៊ូត ព្រមទាំងការវិភាគ ICT និងបច្ចេកទេសទីផ្សារ',
+  manifest: '/manifest.webmanifest',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'សំណាង បូរិន',
+  },
+  icons: {
+    icon: [
+      {url: '/icon.svg', type: 'image/svg+xml'},
+      {url: '/pwa-192x192.png', sizes: '192x192', type: 'image/png'},
+    ],
+    apple: '/apple-touch-icon.png',
+  },
   openGraph: {
-    title: 'ផ្ទាំងគ្រប់គ្រងទីផ្សារ & សេដ្ឋកិច្ចកម្ពុជា',
+    title: 'សំណាង បូរិន តាមដានទីផ្សារ',
     description:
       'កម្មវិធីតាមដានអត្រាប្តូរប្រាក់ (USD/KHR) តម្លៃមាសអន្តរជាតិ និងក្នុងស្រុក តម្លៃសាំង និងម៉ាស៊ូត ព្រមទាំងការវិភាគ ICT និងបច្ចេកទេសទីផ្សារ',
     type: 'website',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'ផ្ទាំងគ្រប់គ្រងទីផ្សារ & សេដ្ឋកិច្ចកម្ពុជា',
+    title: 'សំណាង បូរិន តាមដានទីផ្សារ',
     description:
       'កម្មវិធីតាមដានអត្រាប្តូរប្រាក់ (USD/KHR) តម្លៃមាសអន្តរជាតិ និងក្នុងស្រុក តម្លៃសាំង និងម៉ាស៊ូត ព្រមទាំងការវិភាគ ICT និងបច្ចេកទេសទីផ្សារ',
   },

@@ -37,6 +37,10 @@ import {
 import AdminAuthGuard from '@/components/AdminAuthGuard';
 import FirestoreHistoryPanel from '@/components/FirestoreHistoryPanel';
 import {
+  PWAInstallButton,
+  OfflineIndicator,
+} from '@/components/PWAInstallButton';
+import {
   MarketFeedCurrentDoc,
   syncMarketDataToFirestore,
   subscribeToCurrentMarketFeed,
@@ -1746,6 +1750,9 @@ export default function MarketDashboard() {
         ))}
       </div>
 
+      {/* Offline Connectivity Indicator */}
+      <OfflineIndicator lang={lang} />
+
       {/* Top Navigation Bar — Distinct Royal Deep Teal-Sapphire Header with Gold Accent & Large Full-Text Brand Title */}
       <header className="sticky top-0 z-30 border-b-2 border-amber-400/80 bg-gradient-to-r from-[#0D253F] via-[#12385B] to-[#0F3D3E] text-white shadow-md">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 sm:py-4 flex flex-wrap items-center justify-between gap-3 sm:gap-6">
@@ -1892,6 +1899,9 @@ export default function MarketDashboard() {
                   <Moon className="w-3.5 h-3.5 text-slate-700" />
                 )}
               </button>
+
+              {/* In-App PWA Install Button (Auto-hides when installed in standalone mode) */}
+              <PWAInstallButton lang={lang} />
 
               {/* Khmer / English Language Switcher */}
               <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-0.5 shrink-0">
