@@ -28,6 +28,10 @@ import {
   ChevronUp,
   ExternalLink,
   Newspaper,
+  Volume2,
+  VolumeX,
+  BellRing,
+  CalendarClock,
 } from 'lucide-react';
 import {
   useMarketAccess,
@@ -45,6 +49,7 @@ import {
   syncMarketDataToFirestore,
   subscribeToCurrentMarketFeed,
 } from '@/lib/market-firestore';
+import {playMarketRingtone, unlockAudioContext} from '@/lib/sound-alert';
 import MarketChart, {
   ChartLineSeries,
   HorizontalLevel,
@@ -97,6 +102,11 @@ interface MarketSessionComputed {
   localScheduleText: string;
   localCountdownLabel: string;
   localCountdownStr: string;
+}
+
+function formatFullDateTime(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function formatCountdownTimer(totalSeconds: number, lang: 'km' | 'en'): string {
@@ -593,13 +603,30 @@ export default function MarketDashboard() {
   const [hydrated, setHydrated] = useState(false);
   const [nowMs, setNowMs] = useState<number>(0);
   const [isDark, setIsDark] = useState(true);
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const [apiStatusText, setApiStatusText] = useState(
-    'កំពុងភ្ជាប់ និងទាញទិន្នន័យផ្ទាល់ពី Server...'
-  );
-  const [lastUpdatedText, setLastUpdatedText] = useState('--:--:--');
+  const [refreshingAsset, setRefreshingAsset] = useState<{
+    forex: boolean;
+    gold: boolean;
+    fuel: boolean;
+  }>({forex: false, gold: false, fuel: false});
+  const [lastCheckedAt, setLastCheckedAt] = useState<{
+    forex: string;
+    gold: string;
+    fuel: string;
+  }>({forex: '--:--:--', gold: '--:--:--', fuel: '--:--:--'});
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
-  const [countdownSec, setCountdownSec] = useState(60);
+  const [assetCountdown, setAssetCountdown] = useState<{
+    forex: number;
+    gold: number;
+    fuel: number;
+  }>({forex: 45, gold: 20, fuel: 60});
+  const countdownRef = useRef<{forex: number; gold: number; fuel: number}>({
+    forex: 45,
+    gold: 20,
+    fuel: 60,
+  });
+  const triggeredAlertsRef = useRef<Set<string>>(new Set());
+  const isRefreshing =
+    refreshingAsset.forex || refreshingAsset.gold || refreshingAsset.fuel;
   const [activeInfoTab, setActiveInfoTab] = useState<
     | 'converter'
     | 'alerts'
@@ -808,22 +835,147 @@ export default function MarketDashboard() {
     [isOwner, showToast]
   );
 
-  // Fetch 100% live Forex + ACLEDA + Gold + Brent/WTI Oil + Cambodia Fuel from Server API (/api/market-data)
-  const fetchLiveMarketData = useCallback(
-    async (tfOverride?: '1h' | '4h' | '1d' | '1M') => {
-      setIsRefreshing(true);
-      setApiStatusText('កំពុងទាញទិន្នន័យផ្ទាល់ពីប្រភពដើម...');
-      const currentTf = tfOverride || stateRef.current.timeframe;
+  // Unlock Web Audio API on first user interaction so ringtones work reliably on mobile & desktop
+  useEffect(() => {
+    const handleUnlock = () => {
+      unlockAudioContext();
+    };
+    window.addEventListener('pointerdown', handleUnlock, {passive: true});
+    window.addEventListener('keydown', handleUnlock, {passive: true});
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlock);
+      window.removeEventListener('keydown', handleUnlock);
+    };
+  }, []);
+
+  const lastTelegramSentRef = useRef<Record<string, number>>({});
+
+  // Automatic background dispatcher to Telegram Channel / Chat ID (with 60s per-key anti-spam cooldown)
+  const dispatchAutoTelegram = useCallback(
+    async (message: string, reasonKey: string) => {
+      const curr = stateRef.current;
+      if (!curr.autoTelegramEnabled) return;
+      const targetChatId = (curr.telegramChatId || '').trim() || telegramChatId.trim();
+      const nowMsTs = Date.now();
+      const prevTs = lastTelegramSentRef.current[reasonKey] || 0;
+      if (nowMsTs - prevTs < 60_000) return;
+      lastTelegramSentRef.current[reasonKey] = nowMsTs;
+
+      try {
+        const resp = await fetch('/api/telegram/send', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            chatId: targetChatId,
+            message,
+          }),
+        });
+        const data = await resp.json();
+        if (resp.ok && data?.ok) {
+          setTelegramSendStatus(
+            `ផ្ញើស្វ័យប្រវត្តិទៅ ${data.chatId} ជោគជ័យ (${formatFullDateTime(new Date())})`
+          );
+        }
+      } catch {
+        // Silent background failure so market polling is never interrupted
+      }
+    },
+    [telegramChatId]
+  );
+
+  // Check user-configured Price Alerts for a single independently updated asset
+  const checkAlertsForAsset = useCallback(
+    (
+      asset: 'forex' | 'gold' | 'fuel',
+      currentState: MarketState,
+      dateTimeStr: string
+    ) => {
+      if (!currentState.alerts.length) return;
+      for (const a of currentState.alerts) {
+        const belongsToAsset =
+          (asset === 'forex' &&
+            (a.asset === 'ACLEDA_SELL' || a.asset === 'INTER_USD')) ||
+          (asset === 'gold' && a.asset === 'GOLD') ||
+          (asset === 'fuel' && a.asset === 'KH_GASOLINE');
+        if (!belongsToAsset) continue;
+
+        const val =
+          a.asset === 'GOLD'
+            ? currentState.goldOz
+            : a.asset === 'ACLEDA_SELL'
+              ? currentState.acledaSell
+              : a.asset === 'INTER_USD'
+                ? currentState.interRate
+                : currentState.khGasoline;
+        if (val === null) continue;
+
+        const triggered =
+          a.cond === 'ABOVE' ? val >= a.target : val <= a.target;
+
+        if (triggered) {
+          if (!triggeredAlertsRef.current.has(a.id)) {
+            triggeredAlertsRef.current.add(a.id);
+            if (currentState.soundEnabled) {
+              playMarketRingtone('alert');
+            }
+            const labelMap: Record<string, string> = {
+              GOLD: 'មាស XAU/USD',
+              ACLEDA_SELL: 'ACLEDA លក់',
+              INTER_USD: 'Forex USD/KHR',
+              KH_GASOLINE: 'សាំងកម្ពុជា',
+            };
+            const alertText = `🚨 [ជូនដំណឹងអាសន្នតម្លៃទីផ្សារ]\n• ទ្រព្យ៖ ${labelMap[a.asset] || a.asset}\n• តម្លៃបច្ចុប្បន្ន៖ ${val.toLocaleString()}\n• លក្ខខណ្ឌដាស់តឿន៖ ${a.cond === 'ABOVE' ? '≥' : '≤'} ${a.target.toLocaleString()}\n• កាលបរិច្ឆេទ៖ ${dateTimeStr}`;
+            showToast(
+              `🔔 ដាស់តឿនតម្លៃ៖ ${labelMap[a.asset] || a.asset} ដល់ ${val.toLocaleString()} (${a.cond === 'ABOVE' ? '≥' : '≤'} ${a.target.toLocaleString()}) · ${dateTimeStr}`,
+              'warn'
+            );
+            if (
+              currentState.autoTelegramEnabled &&
+              currentState.autoTelegramOnAlert
+            ) {
+              void dispatchAutoTelegram(alertText, `alert_${a.id}`);
+            }
+          }
+        } else {
+          triggeredAlertsRef.current.delete(a.id);
+        }
+      }
+    },
+    [dispatchAutoTelegram, showToast]
+  );
+
+  // Independent per-asset live fetcher: fetches ONLY 'forex', 'gold', or 'fuel',
+  // updates ONLY that asset when threshold is met (or initial/forced), sets full Date+Time, and rings on change.
+  const fetchAssetData = useCallback(
+    async (
+      asset: 'forex' | 'gold' | 'fuel',
+      options?: {
+        tfOverride?: '1h' | '4h' | '1d' | '1w' | '1M';
+        forceUpdate?: boolean;
+        silent?: boolean;
+      }
+    ) => {
+      const currentTf = options?.tfOverride || stateRef.current.timeframe;
+      const forceUpdate = Boolean(options?.forceUpdate);
+      const silent = Boolean(options?.silent);
+
+      setRefreshingAsset((prev) => ({...prev, [asset]: true}));
 
       try {
         const resp = await fetch(
-          `/api/market-data?tf=${encodeURIComponent(currentTf)}`,
+          `/api/market-data?scope=${asset}&tf=${encodeURIComponent(currentTf)}`,
           {cache: 'no-store'}
         );
         if (resp.ok) {
           const data = await resp.json();
+          const now = new Date();
+          const fullDateTime = formatFullDateTime(now);
+          const checkedTime = now.toLocaleTimeString('en-GB');
+
+          setLastCheckedAt((prev) => ({...prev, [asset]: checkedTime}));
+
           if (data?.diagnostics) {
-            setDiagnostics(data.diagnostics);
+            setDiagnostics((prev) => ({...prev, ...data.diagnostics}));
           }
           if (typeof data?.telegramConfigured === 'boolean') {
             setTelegramConfigured(data.telegramConfigured);
@@ -832,130 +984,393 @@ export default function MarketDashboard() {
             setTelegramChatId((prev) => prev || data.defaultChatId);
           }
 
-          updateState((prev) => {
-            // Only overwrite with non-null fetched data; otherwise retain last fetched value (or null if never fetched)
-            const nextInterRate =
-              typeof data.interRate === 'number'
-                ? data.interRate
-                : prev.interRate;
-            const nextAcledaBuy =
-              typeof data.acledaBuy === 'number'
-                ? data.acledaBuy
-                : prev.acledaBuy;
-            const nextAcledaSell =
-              typeof data.acledaSell === 'number'
-                ? data.acledaSell
-                : prev.acledaSell;
-            const nextAcledaAsOf =
-              typeof data.acledaAsOf === 'string'
-                ? data.acledaAsOf
-                : prev.acledaAsOf;
-            const nextGoldOz =
-              typeof data.goldOz === 'number' ? data.goldOz : prev.goldOz;
-            const nextBrent =
-              typeof data.brentOil === 'number' ? data.brentOil : prev.brentOil;
-            const nextWti =
-              typeof data.wtiOil === 'number' ? data.wtiOil : prev.wtiOil;
-            const nextKhGas =
-              typeof data.khGasoline === 'number'
-                ? data.khGasoline
-                : prev.khGasoline;
-            const nextKhDie =
-              typeof data.khDiesel === 'number' ? data.khDiesel : prev.khDiesel;
+          const prev = stateRef.current;
 
-            const nextRateLabels =
-              Array.isArray(data.rateLabels) && data.rateLabels.length > 0
-                ? data.rateLabels
-                : prev.rateLabels;
-            const nextInterSeries =
-              Array.isArray(data.interSeries) && data.interSeries.length > 0
-                ? data.interSeries
-                : prev.interSeries;
-            const nextInterOhlc =
-              Array.isArray(data.interOhlc) && data.interOhlc.length > 0
-                ? data.interOhlc
-                : prev.interOhlc;
-            const nextAcledaSeries =
-              Array.isArray(data.acledaSeries) && data.acledaSeries.length > 0
-                ? data.acledaSeries
-                : prev.acledaSeries;
+          if (asset === 'forex') {
+            const hasLiveValue =
+              typeof data.interRate === 'number' ||
+              typeof data.acledaBuy === 'number' ||
+              typeof data.acledaSell === 'number';
+            if (hasLiveValue) {
+              const minKhr = Math.max(0, Number(prev.forexMinChangeKhr) || 0);
+              const interDelta =
+                typeof data.interRate === 'number' && prev.interRate !== null
+                  ? Number((data.interRate - prev.interRate).toFixed(2))
+                  : null;
+              const sellDelta =
+                typeof data.acledaSell === 'number' && prev.acledaSell !== null
+                  ? Number((data.acledaSell - prev.acledaSell).toFixed(2))
+                  : null;
+              const buyDelta =
+                typeof data.acledaBuy === 'number' && prev.acledaBuy !== null
+                  ? Number((data.acledaBuy - prev.acledaBuy).toFixed(2))
+                  : null;
 
-            const nextGoldLabels =
-              Array.isArray(data.goldLabels) && data.goldLabels.length > 0
-                ? data.goldLabels
-                : prev.goldLabels;
-            const nextGoldSeries =
-              Array.isArray(data.goldSeries) && data.goldSeries.length > 0
-                ? data.goldSeries
-                : prev.goldSeries;
-            const nextGoldOhlc =
-              Array.isArray(data.goldOhlc) && data.goldOhlc.length > 0
-                ? data.goldOhlc
-                : prev.goldOhlc;
+              const isInitial =
+                prev.interRate === null && prev.acledaSell === null;
+              const interMet =
+                interDelta !== null &&
+                Math.abs(interDelta) > 0 &&
+                Math.abs(interDelta) >= minKhr;
+              const sellMet =
+                sellDelta !== null &&
+                Math.abs(sellDelta) > 0 &&
+                Math.abs(sellDelta) >= minKhr;
+              const buyMet =
+                buyDelta !== null &&
+                Math.abs(buyDelta) > 0 &&
+                Math.abs(buyDelta) >= minKhr;
+              const metThreshold = interMet || sellMet || buyMet;
 
-            const nextFuelLabels =
-              Array.isArray(data.fuelLabels) && data.fuelLabels.length > 0
-                ? data.fuelLabels
-                : prev.fuelLabels;
-            const nextBrentSeries =
-              Array.isArray(data.brentSeries) && data.brentSeries.length > 0
-                ? data.brentSeries
-                : prev.brentSeries;
-            const nextBrentOhlc =
-              Array.isArray(data.brentOhlc) && data.brentOhlc.length > 0
-                ? data.brentOhlc
-                : prev.brentOhlc;
+              if (isInitial || forceUpdate || metThreshold) {
+                const deltaParts: string[] = [];
+                let primaryDelta = 0;
+                if (interDelta !== null && interDelta !== 0) {
+                  deltaParts.push(
+                    `Forex ${interDelta > 0 ? '+' : ''}${interDelta.toFixed(2)}៛`
+                  );
+                  primaryDelta = interDelta;
+                }
+                if (sellDelta !== null && sellDelta !== 0) {
+                  deltaParts.push(
+                    `ACLEDA លក់ ${sellDelta > 0 ? '+' : ''}${sellDelta.toFixed(0)}៛`
+                  );
+                  if (primaryDelta === 0) primaryDelta = sellDelta;
+                }
+                if (buyDelta !== null && buyDelta !== 0) {
+                  deltaParts.push(
+                    `ACLEDA ទិញ ${buyDelta > 0 ? '+' : ''}${buyDelta.toFixed(0)}៛`
+                  );
+                  if (primaryDelta === 0) primaryDelta = buyDelta;
+                }
+                const deltaSummary =
+                  deltaParts.length > 0
+                    ? deltaParts.join(' · ')
+                    : isInitial
+                      ? 'ទិន្នន័យដំបូង'
+                      : 'គ្មានការប្រែប្រួលតម្លៃ';
 
-            return {
-              ...prev,
-              interRate: nextInterRate,
-              rateLabels: nextRateLabels,
-              interSeries: nextInterSeries,
-              interOhlc: nextInterOhlc,
-              acledaBuy: nextAcledaBuy,
-              acledaSell: nextAcledaSell,
-              acledaAsOf: nextAcledaAsOf,
-              acledaSeries: nextAcledaSeries,
-              goldOz: nextGoldOz,
-              goldLabels: nextGoldLabels,
-              goldSeries: nextGoldSeries,
-              goldOhlc: nextGoldOhlc,
-              brentOil: nextBrent,
-              wtiOil: nextWti,
-              brentSeries: nextBrentSeries,
-              brentOhlc: nextBrentOhlc,
-              fuelLabels: nextFuelLabels,
-              khGasoline: nextKhGas,
-              khDiesel: nextKhDie,
-            };
-          });
+                const nextForexSlice: Partial<MarketState> = {
+                  interRate:
+                    typeof data.interRate === 'number'
+                      ? data.interRate
+                      : prev.interRate,
+                  acledaBuy:
+                    typeof data.acledaBuy === 'number'
+                      ? data.acledaBuy
+                      : prev.acledaBuy,
+                  acledaSell:
+                    typeof data.acledaSell === 'number'
+                      ? data.acledaSell
+                      : prev.acledaSell,
+                  acledaAsOf:
+                    typeof data.acledaAsOf === 'string'
+                      ? data.acledaAsOf
+                      : prev.acledaAsOf,
+                  rateLabels:
+                    Array.isArray(data.rateLabels) && data.rateLabels.length > 0
+                      ? data.rateLabels
+                      : prev.rateLabels,
+                  interSeries:
+                    Array.isArray(data.interSeries) &&
+                    data.interSeries.length > 0
+                      ? data.interSeries
+                      : prev.interSeries,
+                  interOhlc:
+                    Array.isArray(data.interOhlc) && data.interOhlc.length > 0
+                      ? data.interOhlc
+                      : prev.interOhlc,
+                  acledaSeries:
+                    Array.isArray(data.acledaSeries) &&
+                    data.acledaSeries.length > 0
+                      ? data.acledaSeries
+                      : prev.acledaSeries,
+                  forexUpdatedAt: fullDateTime,
+                  forexLastDelta: deltaSummary,
+                };
 
-          const nowStr = new Date().toLocaleTimeString('en-GB');
-          setLastUpdatedText(nowStr);
-          setApiStatusText(
-            'ទិន្នន័យផ្ទាល់ពីប្រភពដើម (គ្មានទិន្នន័យគំរូ)'
-          );
-          showToast(
-            'បានទាញទិន្នន័យផ្ទាល់ពី Forex, ACLEDA, មាស និងប្រេងរួចរាល់',
-            'success'
-          );
-          setIsRefreshing(false);
+                updateState((curr) => ({...curr, ...nextForexSlice}));
+                const nextSnapshot = {...prev, ...nextForexSlice};
+
+                if (metThreshold && !isInitial) {
+                  if (prev.soundEnabled) {
+                    playMarketRingtone(primaryDelta >= 0 ? 'up' : 'down');
+                  }
+                  showToast(
+                    `🔔 អត្រាប្ដូរប្រាក់ប្រែប្រួល (${deltaSummary}) · ${fullDateTime}`,
+                    'success'
+                  );
+                  if (
+                    prev.autoTelegramEnabled &&
+                    prev.autoTelegramOnPriceChange
+                  ) {
+                    void dispatchAutoTelegram(
+                      `💱 [អាប់ដេតអត្រាប្តូរប្រាក់ USD/KHR]\n• ការប្រែប្រួល៖ ${deltaSummary}\n• ACLEDA: ទិញ ${nextSnapshot.acledaBuy ?? '--'} | លក់ ${nextSnapshot.acledaSell ?? '--'} ៛\n• Forex អន្តរជាតិ: ${nextSnapshot.interRate !== null ? nextSnapshot.interRate.toFixed(2) : '--'} ៛\n• កាលបរិច្ឆេទ៖ ${fullDateTime}`,
+                      'price_forex'
+                    );
+                  }
+                } else if (!silent && forceUpdate) {
+                  showToast(
+                    `បានអាប់ដេតអត្រាប្ដូរប្រាក់ · ${fullDateTime}`,
+                    'success'
+                  );
+                }
+
+                checkAlertsForAsset('forex', nextSnapshot, fullDateTime);
+              }
+            }
+          } else if (asset === 'gold') {
+            const hasLiveValue = typeof data.goldOz === 'number';
+            if (hasLiveValue) {
+              const minUsd = Math.max(0, Number(prev.goldMinChangeUsd) || 0);
+              const goldDelta =
+                prev.goldOz !== null
+                  ? Number((data.goldOz - prev.goldOz).toFixed(2))
+                  : null;
+              const isInitial = prev.goldOz === null;
+              const metThreshold =
+                goldDelta !== null &&
+                Math.abs(goldDelta) > 0 &&
+                Math.abs(goldDelta) >= minUsd;
+
+              if (isInitial || forceUpdate || metThreshold) {
+                const deltaSummary =
+                  goldDelta !== null && goldDelta !== 0
+                    ? `${goldDelta > 0 ? '+' : ''}$${goldDelta.toFixed(2)}/oz`
+                    : isInitial
+                      ? 'ទិន្នន័យដំបូង'
+                      : 'គ្មានការប្រែប្រួលតម្លៃ';
+
+                const nextGoldSlice: Partial<MarketState> = {
+                  goldOz: data.goldOz,
+                  goldLabels:
+                    Array.isArray(data.goldLabels) && data.goldLabels.length > 0
+                      ? data.goldLabels
+                      : prev.goldLabels,
+                  goldSeries:
+                    Array.isArray(data.goldSeries) && data.goldSeries.length > 0
+                      ? data.goldSeries
+                      : prev.goldSeries,
+                  goldOhlc:
+                    Array.isArray(data.goldOhlc) && data.goldOhlc.length > 0
+                      ? data.goldOhlc
+                      : prev.goldOhlc,
+                  goldUpdatedAt: fullDateTime,
+                  goldLastDelta: deltaSummary,
+                };
+
+                updateState((curr) => ({...curr, ...nextGoldSlice}));
+                const nextSnapshot = {...prev, ...nextGoldSlice};
+
+                if (metThreshold && !isInitial && goldDelta !== null) {
+                  if (prev.soundEnabled) {
+                    playMarketRingtone(goldDelta >= 0 ? 'up' : 'down');
+                  }
+                  showToast(
+                    `🔔 តម្លៃមាសប្រែប្រួល (${deltaSummary}) · ${fullDateTime}`,
+                    'success'
+                  );
+                  if (
+                    prev.autoTelegramEnabled &&
+                    prev.autoTelegramOnPriceChange
+                  ) {
+                    const estTael =
+                      (data.goldOz / 31.1035) * 37.5 +
+                      (prev.khGoldPremiumPerTael || 0);
+                    void dispatchAutoTelegram(
+                      `🥇 [អាប់ដេតតម្លៃមាស XAU/USD]\n• ការប្រែប្រួល៖ ${deltaSummary}\n• មាសពិភពលោក៖ $${data.goldOz.toFixed(2)} / oz\n• ប៉ាន់ស្មានកម្ពុជា៖ $${estTael.toFixed(2)} / តម្លឹង\n• កាលបរិច្ឆេទ៖ ${fullDateTime}`,
+                      'price_gold'
+                    );
+                  }
+                } else if (!silent && forceUpdate) {
+                  showToast(`បានអាប់ដេតតម្លៃមាស · ${fullDateTime}`, 'success');
+                }
+
+                checkAlertsForAsset('gold', nextSnapshot, fullDateTime);
+              }
+            }
+          } else if (asset === 'fuel') {
+            const hasLiveValue =
+              typeof data.brentOil === 'number' ||
+              typeof data.wtiOil === 'number' ||
+              typeof data.khGasoline === 'number' ||
+              typeof data.khDiesel === 'number';
+            if (hasLiveValue) {
+              const minOilUsd = Math.max(0, Number(prev.oilMinChangeUsd) || 0);
+              const minFuelKhr = Math.max(
+                0,
+                Number(prev.fuelMinChangeKhr) || 0
+              );
+
+              const brentDelta =
+                typeof data.brentOil === 'number' && prev.brentOil !== null
+                  ? Number((data.brentOil - prev.brentOil).toFixed(2))
+                  : null;
+              const wtiDelta =
+                typeof data.wtiOil === 'number' && prev.wtiOil !== null
+                  ? Number((data.wtiOil - prev.wtiOil).toFixed(2))
+                  : null;
+              const gasDelta =
+                typeof data.khGasoline === 'number' && prev.khGasoline !== null
+                  ? Math.round(data.khGasoline - prev.khGasoline)
+                  : null;
+              const dieDelta =
+                typeof data.khDiesel === 'number' && prev.khDiesel !== null
+                  ? Math.round(data.khDiesel - prev.khDiesel)
+                  : null;
+
+              const isInitial =
+                prev.brentOil === null &&
+                prev.khGasoline === null &&
+                prev.khDiesel === null;
+              const brentMet =
+                brentDelta !== null &&
+                Math.abs(brentDelta) > 0 &&
+                Math.abs(brentDelta) >= minOilUsd;
+              const wtiMet =
+                wtiDelta !== null &&
+                Math.abs(wtiDelta) > 0 &&
+                Math.abs(wtiDelta) >= minOilUsd;
+              const gasMet =
+                gasDelta !== null &&
+                Math.abs(gasDelta) > 0 &&
+                Math.abs(gasDelta) >= minFuelKhr;
+              const dieMet =
+                dieDelta !== null &&
+                Math.abs(dieDelta) > 0 &&
+                Math.abs(dieDelta) >= minFuelKhr;
+              const metThreshold = brentMet || wtiMet || gasMet || dieMet;
+
+              if (isInitial || forceUpdate || metThreshold) {
+                const deltaParts: string[] = [];
+                let primaryDelta = 0;
+                if (brentDelta !== null && brentDelta !== 0) {
+                  deltaParts.push(
+                    `Brent ${brentDelta > 0 ? '+' : ''}$${brentDelta.toFixed(2)}`
+                  );
+                  primaryDelta = brentDelta;
+                }
+                if (wtiDelta !== null && wtiDelta !== 0) {
+                  deltaParts.push(
+                    `WTI ${wtiDelta > 0 ? '+' : ''}$${wtiDelta.toFixed(2)}`
+                  );
+                  if (primaryDelta === 0) primaryDelta = wtiDelta;
+                }
+                if (gasDelta !== null && gasDelta !== 0) {
+                  deltaParts.push(
+                    `សាំង ${gasDelta > 0 ? '+' : ''}${gasDelta}៛`
+                  );
+                  if (primaryDelta === 0) primaryDelta = gasDelta;
+                }
+                if (dieDelta !== null && dieDelta !== 0) {
+                  deltaParts.push(
+                    `ម៉ាស៊ូត ${dieDelta > 0 ? '+' : ''}${dieDelta}៛`
+                  );
+                  if (primaryDelta === 0) primaryDelta = dieDelta;
+                }
+                const deltaSummary =
+                  deltaParts.length > 0
+                    ? deltaParts.join(' · ')
+                    : isInitial
+                      ? 'ទិន្នន័យដំបូង'
+                      : 'គ្មានការប្រែប្រួលតម្លៃ';
+
+                const nextFuelSlice: Partial<MarketState> = {
+                  brentOil:
+                    typeof data.brentOil === 'number'
+                      ? data.brentOil
+                      : prev.brentOil,
+                  wtiOil:
+                    typeof data.wtiOil === 'number' ? data.wtiOil : prev.wtiOil,
+                  brentSeries:
+                    Array.isArray(data.brentSeries) &&
+                    data.brentSeries.length > 0
+                      ? data.brentSeries
+                      : prev.brentSeries,
+                  brentOhlc:
+                    Array.isArray(data.brentOhlc) && data.brentOhlc.length > 0
+                      ? data.brentOhlc
+                      : prev.brentOhlc,
+                  fuelLabels:
+                    Array.isArray(data.fuelLabels) && data.fuelLabels.length > 0
+                      ? data.fuelLabels
+                      : prev.fuelLabels,
+                  khGasoline:
+                    typeof data.khGasoline === 'number'
+                      ? data.khGasoline
+                      : prev.khGasoline,
+                  khDiesel:
+                    typeof data.khDiesel === 'number'
+                      ? data.khDiesel
+                      : prev.khDiesel,
+                  fuelUpdatedAt: fullDateTime,
+                  fuelLastDelta: deltaSummary,
+                };
+
+                updateState((curr) => ({...curr, ...nextFuelSlice}));
+                const nextSnapshot = {...prev, ...nextFuelSlice};
+
+                if (metThreshold && !isInitial) {
+                  if (prev.soundEnabled) {
+                    playMarketRingtone(primaryDelta >= 0 ? 'up' : 'down');
+                  }
+                  showToast(
+                    `🔔 តម្លៃប្រេងប្រែប្រួល (${deltaSummary}) · ${fullDateTime}`,
+                    'success'
+                  );
+                  if (
+                    prev.autoTelegramEnabled &&
+                    prev.autoTelegramOnPriceChange
+                  ) {
+                    void dispatchAutoTelegram(
+                      `⛽ [អាប់ដេតតម្លៃប្រេងឥន្ធនៈ]\n• ការប្រែប្រួល៖ ${deltaSummary}\n• Brent: ${nextSnapshot.brentOil !== null ? `$${nextSnapshot.brentOil.toFixed(2)}` : '--'} | WTI: ${nextSnapshot.wtiOil !== null ? `$${nextSnapshot.wtiOil.toFixed(2)}` : '--'}\n• កម្ពុជា: សាំង ${nextSnapshot.khGasoline !== null ? `${nextSnapshot.khGasoline.toLocaleString()}៛` : '--'} | ម៉ាស៊ូត ${nextSnapshot.khDiesel !== null ? `${nextSnapshot.khDiesel.toLocaleString()}៛` : '--'}\n• កាលបរិច្ឆេទ៖ ${fullDateTime}`,
+                      'price_fuel'
+                    );
+                  }
+                } else if (!silent && forceUpdate) {
+                  showToast(`បានអាប់ដេតតម្លៃប្រេង · ${fullDateTime}`, 'success');
+                }
+
+                checkAlertsForAsset('fuel', nextSnapshot, fullDateTime);
+              }
+            }
+          }
+
+          setRefreshingAsset((prev) => ({...prev, [asset]: false}));
           return;
         }
       } catch {
-        // if offline, keep last fetched state without injecting sample numbers
+        // Offline or network failure: keep last fetched values
       }
 
-      const nowStr = new Date().toLocaleTimeString('en-GB');
-      setLastUpdatedText(nowStr);
-      setApiStatusText('មិនអាចភ្ជាប់ប្រភពថ្មីបាន — បង្ហាញទិន្នន័យទាញមកចុងក្រោយ');
-      showToast('មិនអាចទាញទិន្នន័យថ្មីបាន កំពុងរក្សាទិន្នន័យចុងក្រោយ', 'warn');
-      setIsRefreshing(false);
+      if (!silent) {
+        const assetLabel =
+          asset === 'forex'
+            ? 'អត្រាប្ដូរប្រាក់'
+            : asset === 'gold'
+              ? 'មាស'
+              : 'ប្រេង';
+        showToast(
+          `មិនអាចទាញទិន្នន័យ${assetLabel}ថ្មីបាន កំពុងរក្សាទិន្នន័យចុងក្រោយ`,
+          'warn'
+        );
+      }
+      setRefreshingAsset((prev) => ({...prev, [asset]: false}));
     },
-    [showToast, updateState]
+    [checkAlertsForAsset, dispatchAutoTelegram, showToast, updateState]
   );
 
-  // Initial load: purge old sample storage keys, load only real cached data, and fetch live data
+  // Trigger all 3 assets in parallel, each strictly independent (no cross-blocking)
+  const fetchAllAssetsIndependently = useCallback(
+    (tfOverride?: '1h' | '4h' | '1d' | '1w' | '1M', forceUpdate = true) => {
+      void fetchAssetData('forex', {tfOverride, forceUpdate, silent: true});
+      void fetchAssetData('gold', {tfOverride, forceUpdate, silent: true});
+      void fetchAssetData('fuel', {tfOverride, forceUpdate, silent: true});
+    },
+    [fetchAssetData]
+  );
+
+  // Initial load: purge old sample storage keys, load cached data, and fire all 3 assets independently
   useEffect(() => {
     const timer = setTimeout(() => {
       try {
@@ -976,10 +1391,10 @@ export default function MarketDashboard() {
       }
       setNowMs(Date.now());
       setHydrated(true);
-      fetchLiveMarketData();
+      fetchAllAssetsIndependently(undefined, true);
     }, 0);
     return () => clearTimeout(timer);
-  }, [fetchLiveMarketData]);
+  }, [fetchAllAssetsIndependently]);
 
   // Listen for hash changes
   useEffect(() => {
@@ -1013,20 +1428,40 @@ export default function MarketDashboard() {
     return () => clearTimeout(hideTimer);
   }, [showMarketScheduleCards]);
 
-  // Auto-Refresh 60s countdown
+  // Independent Auto-Polling Timers: Gold every 20s, Forex every 45s, Fuel every 60s
+  // Only updates & rings for the specific asset that crosses its configured change threshold
   useEffect(() => {
     if (!autoRefreshEnabled) return;
     const timer = setInterval(() => {
-      setCountdownSec((prev) => {
-        if (prev <= 1) {
-          fetchLiveMarketData();
-          return 60;
-        }
-        return prev - 1;
-      });
+      const next = {
+        forex: countdownRef.current.forex - 1,
+        gold: countdownRef.current.gold - 1,
+        fuel: countdownRef.current.fuel - 1,
+      };
+      const toFetch: Array<'forex' | 'gold' | 'fuel'> = [];
+
+      if (next.gold <= 0) {
+        next.gold = 20;
+        toFetch.push('gold');
+      }
+      if (next.forex <= 0) {
+        next.forex = 45;
+        toFetch.push('forex');
+      }
+      if (next.fuel <= 0) {
+        next.fuel = 60;
+        toFetch.push('fuel');
+      }
+
+      countdownRef.current = next;
+      setAssetCountdown({...next});
+
+      for (const asset of toFetch) {
+        void fetchAssetData(asset, {forceUpdate: false, silent: true});
+      }
     }, 1000);
     return () => clearInterval(timer);
-  }, [autoRefreshEnabled, fetchLiveMarketData]);
+  }, [autoRefreshEnabled, fetchAssetData]);
 
   // Keep default bot command output synchronized
   const executeBotCommand = useCallback(
@@ -1134,13 +1569,18 @@ export default function MarketDashboard() {
     updateState((prev) => ({...prev, activePage: page}));
   };
 
-  // Switch Timeframe: strictly fetches real OHLC from server API without injecting sample arrays
+  // Switch Timeframe: strictly fetches real OHLC independently for the active asset (or all if on info)
   const handleSelectTimeframe = (tf: MarketState['timeframe']) => {
     updateState((prev) => ({
       ...prev,
       timeframe: tf,
     }));
-    fetchLiveMarketData(tf);
+    const page = stateRef.current.activePage;
+    if (page === 'forex' || page === 'gold' || page === 'fuel') {
+      void fetchAssetData(page, {tfOverride: tf, forceUpdate: true});
+    } else {
+      fetchAllAssetsIndependently(tf, true);
+    }
   };
 
   const handleToggleIct = (
@@ -1601,7 +2041,7 @@ export default function MarketDashboard() {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
-          chatId: telegramChatId,
+          chatId: state.telegramChatId.trim() || telegramChatId.trim(),
           message: customText || buildTelegramText(),
         }),
       });
@@ -1660,6 +2100,7 @@ export default function MarketDashboard() {
     const br = parseOpt(formBrent);
     const wt = parseOpt(formWti);
     const gp = Number(formKhGoldPrem) || 0;
+    const manualDateTime = formatFullDateTime(new Date());
 
     updateState((prev) => ({
       ...prev,
@@ -1672,6 +2113,20 @@ export default function MarketDashboard() {
       brentOil: br,
       wtiOil: wt,
       khGoldPremiumPerTael: gp,
+      forexUpdatedAt:
+        ab !== prev.acledaBuy ||
+        as !== prev.acledaSell ||
+        mb !== prev.marketBuy ||
+        ms !== prev.marketSell
+          ? manualDateTime
+          : prev.forexUpdatedAt,
+      fuelUpdatedAt:
+        kg !== prev.khGasoline ||
+        kd !== prev.khDiesel ||
+        br !== prev.brentOil ||
+        wt !== prev.wtiOil
+          ? manualDateTime
+          : prev.fuelUpdatedAt,
     }));
     if (isOwner) {
       saveSharedMarketOverrides(mb, ms, gp).catch(() => {});
@@ -1696,7 +2151,9 @@ export default function MarketDashboard() {
         ? t('រយៈពេលមធ្យម (Swing): ១ – ៣ ថ្ងៃ', 'Swing Hold: 1 – 3 Days')
         : state.timeframe === '1d'
           ? t('រយៈពេលប្រចាំសប្ដាហ៍ (Position): ៣ – ១០ ថ្ងៃ', 'Position Hold: 3 – 10 Days')
-          : t('រយៈពេលវែង (Macro): ២ – ៦ សប្ដាហ៍', 'Macro Hold: 2 – 6 Weeks');
+          : state.timeframe === '1w'
+            ? t('រយៈពេលសប្ដាហ៍ (Weekly Swing): ១ – ៣ សប្ដាហ៍', 'Weekly Swing: 1 – 3 Weeks')
+            : t('រយៈពេលវែង (Macro): ២ – ៦ សប្ដាហ៍', 'Macro Hold: 2 – 6 Weeks');
 
   const capNum = Math.max(10, parseFloat(riskCapitalUsd) || 1000);
   const maxRisk1PctUsd = capNum * 0.01;
@@ -1800,21 +2257,112 @@ export default function MarketDashboard() {
             })}
           </nav>
 
-          {/* Zone 3: 1 Primary Action Button */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: Quick Mute Sound Button + Primary Independent Refresh Action */}
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
-                setCountdownSec(60);
-                fetchLiveMarketData();
+                unlockAudioContext();
+                const nextSound = !state.soundEnabled;
+                updateState((prev) => ({...prev, soundEnabled: nextSound}));
+                if (nextSound) {
+                  playMarketRingtone('up');
+                }
+                showToast(
+                  nextSound
+                    ? 'បានបើកសម្លេងរោទ៍ជូនដំណឹង'
+                    : 'បានបិទសម្លេងរោទ៍ (ស្ងាត់ / មិនរំខាន)',
+                  'info'
+                );
               }}
-              disabled={isRefreshing}
+              aria-label={
+                state.soundEnabled ? 'បិទសម្លេងរោទ៍' : 'បើកសម្លេងរោទ៍'
+              }
+              title={
+                state.soundEnabled
+                  ? 'ចុចដើម្បីបិទសម្លេងរោទ៍កុំឱ្យរំខាន'
+                  : 'ចុចដើម្បីបើកសម្លេងរោទ៍វិញ'
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                state.soundEnabled
+                  ? 'border-white/25 bg-white/10 hover:bg-white/20 text-white'
+                  : 'border-rose-400/70 bg-rose-500/25 hover:bg-rose-500/35 text-rose-100'
+              }`}
+            >
+              {state.soundEnabled ? (
+                <Volume2 className="w-4 h-4 text-amber-300" />
+              ) : (
+                <VolumeX className="w-4 h-4 text-rose-300" />
+              )}
+              <span>
+                {state.soundEnabled
+                  ? t('បិទសម្លេង', 'Mute')
+                  : t('បានបិទសម្លេង', 'Muted')}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudioContext();
+                if (
+                  state.activePage === 'forex' ||
+                  state.activePage === 'gold' ||
+                  state.activePage === 'fuel'
+                ) {
+                  const resetSec =
+                    state.activePage === 'gold'
+                      ? 20
+                      : state.activePage === 'forex'
+                        ? 45
+                        : 60;
+                  countdownRef.current = {
+                    ...countdownRef.current,
+                    [state.activePage]: resetSec,
+                  };
+                  setAssetCountdown({...countdownRef.current});
+                  void fetchAssetData(state.activePage, {forceUpdate: true});
+                } else {
+                  countdownRef.current = {forex: 45, gold: 20, fuel: 60};
+                  setAssetCountdown({forex: 45, gold: 20, fuel: 60});
+                  fetchAllAssetsIndependently(undefined, true);
+                }
+              }}
+              disabled={
+                state.activePage === 'forex'
+                  ? refreshingAsset.forex
+                  : state.activePage === 'gold'
+                    ? refreshingAsset.gold
+                    : state.activePage === 'fuel'
+                      ? refreshingAsset.fuel
+                      : isRefreshing
+              }
               className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs sm:text-sm font-extrabold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <RefreshCw
-                className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`}
+                className={`w-4 h-4 ${
+                  (
+                    state.activePage === 'forex'
+                      ? refreshingAsset.forex
+                      : state.activePage === 'gold'
+                        ? refreshingAsset.gold
+                        : state.activePage === 'fuel'
+                          ? refreshingAsset.fuel
+                          : isRefreshing
+                  )
+                    ? 'animate-spin'
+                    : ''
+                }`}
               />
-              <span>{t('ទាញទិន្នន័យថ្មី', 'Refresh Live Data')}</span>
+              <span>
+                {state.activePage === 'forex'
+                  ? t('ទាញអត្រាថ្មី', 'Refresh Rates')
+                  : state.activePage === 'gold'
+                    ? t('ទាញមាសថ្មី', 'Refresh Gold')
+                    : state.activePage === 'fuel'
+                      ? t('ទាញប្រេងថ្មី', 'Refresh Fuel')
+                      : t('ទាញទិន្នន័យថ្មី', 'Refresh All')}
+              </span>
             </button>
           </div>
         </div>
@@ -1966,17 +2514,18 @@ export default function MarketDashboard() {
                 </button>
               </div>
 
-              {/* Auto-Refresh 60s Toggle */}
+              {/* Independent Auto-Refresh Toggle (Gold 20s / Forex 45s / Fuel 60s) */}
               <button
                 type="button"
                 onClick={() => {
                   const next = !autoRefreshEnabled;
                   setAutoRefreshEnabled(next);
-                  setCountdownSec(60);
+                  countdownRef.current = {forex: 45, gold: 20, fuel: 60};
+                  setAssetCountdown({forex: 45, gold: 20, fuel: 60});
                   showToast(
                     next
-                      ? 'បានបើក Auto-Refresh រៀងរាល់ 60 វិនាទី'
-                      : 'បានបិទ Auto-Refresh',
+                      ? 'បានបើកការទាញឯករាជ្យស្វ័យប្រវត្តិ (មាស 20វិ / អត្រា 45វិ / ប្រេង 60វិ)'
+                      : 'បានបិទ Auto-Refresh ស្វ័យប្រវត្តិ',
                     'info'
                   );
                 }}
@@ -1988,8 +2537,66 @@ export default function MarketDashboard() {
               >
                 <Timer className="w-3 h-3" />
                 <span>
-                  {autoRefreshEnabled ? `Auto: ${countdownSec}s` : 'Auto: បិទ'}
+                  {autoRefreshEnabled
+                    ? state.activePage === 'gold'
+                      ? `Auto មាស: ${assetCountdown.gold}s`
+                      : state.activePage === 'fuel'
+                        ? `Auto ប្រេង: ${assetCountdown.fuel}s`
+                        : `Auto អត្រា: ${assetCountdown.forex}s`
+                    : 'Auto: បិទ'}
                 </span>
+              </button>
+
+              {/* Ringtone Sound Alert Toggle */}
+              <button
+                type="button"
+                onClick={() => {
+                  unlockAudioContext();
+                  const nextSound = !state.soundEnabled;
+                  updateState((prev) => ({...prev, soundEnabled: nextSound}));
+                  if (nextSound) {
+                    playMarketRingtone('up');
+                  }
+                  showToast(
+                    nextSound
+                      ? 'បានបើកសម្លេងរោទ៍ជូនដំណឹងពេលតម្លៃប្រែប្រួល'
+                      : 'បានបិទសម្លេងរោទ៍ជូនដំណឹង',
+                    'info'
+                  );
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  state.soundEnabled
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {state.soundEnabled ? (
+                  <Volume2 className="w-3 h-3" />
+                ) : (
+                  <VolumeX className="w-3 h-3" />
+                )}
+                <span>
+                  {state.soundEnabled
+                    ? t('សម្លេងរោទ៍: បើក', 'Sound: ON')
+                    : t('សម្លេងរោទ៍: បិទ', 'Sound: OFF')}
+                </span>
+              </button>
+
+              {/* Test Ringtone Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  unlockAudioContext();
+                  playMarketRingtone('alert');
+                  showToast(
+                    '🔔 សាកល្បងសម្លេងរោទ៍ជូនដំណឹងរួចរាល់',
+                    'success'
+                  );
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 text-slate-700 dark:text-slate-200"
+              >
+                <BellRing className="w-3 h-3 text-amber-500" />
+                <span>{t('សាកសម្លេង', 'Test Ring')}</span>
               </button>
 
               {/* Account Role Badge */}
@@ -2028,11 +2635,19 @@ export default function MarketDashboard() {
               </button>
             </div>
 
-            {/* Compact Live Timestamp on the Same Row */}
+            {/* Active Page Full Date + Time Readout on the Same Row */}
             <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0 pl-2">
-              <span className="font-sans">{t('ផ្ទាល់ (គ្មានទិន្នន័យគំរូ)', 'Live Only')}</span>
+              <span className="font-sans">
+                {t('អាប់ដេតឯករាជ្យ', 'Independent Live')}
+              </span>
               <span aria-hidden="true">·</span>
-              <span>{lastUpdatedText}</span>
+              <span>
+                {state.activePage === 'gold'
+                  ? state.goldUpdatedAt || '--/--/---- --:--:--'
+                  : state.activePage === 'fuel'
+                    ? state.fuelUpdatedAt || '--/--/---- --:--:--'
+                    : state.forexUpdatedAt || '--/--/---- --:--:--'}
+              </span>
             </div>
           </div>
 
@@ -2072,9 +2687,9 @@ export default function MarketDashboard() {
                 </button>
               </div>
 
-              {/* Group B: Timeframes 1h, 4h, 1D, 1M */}
+              {/* Group B: Timeframes 1h, 4h, 1D, 1W, 1M */}
               <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-0.5 font-mono tabular-nums shrink-0">
-                {(['1h', '4h', '1d', '1M'] as const).map((tf) => (
+                {(['1h', '4h', '1d', '1w', '1M'] as const).map((tf) => (
                   <button
                     key={tf}
                     type="button"
@@ -2085,7 +2700,7 @@ export default function MarketDashboard() {
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    {tf === '1d' ? '1D' : tf}
+                    {tf === '1d' ? '1D' : tf === '1w' ? '1W' : tf}
                   </button>
                 ))}
               </div>
@@ -2295,6 +2910,180 @@ export default function MarketDashboard() {
                     </div>
                   </div>
                 )}
+              </section>
+            );
+          })()}
+
+        {/* Dedicated Per-Page Independent Update Date+Time & Threshold Condition Strip */}
+        {(state.activePage === 'forex' ||
+          state.activePage === 'gold' ||
+          state.activePage === 'fuel') &&
+          (() => {
+            const page = state.activePage;
+            const pageTitle =
+              page === 'forex'
+                ? t('អត្រាប្ដូរប្រាក់', 'Forex Rates')
+                : page === 'gold'
+                  ? t('មាស', 'Gold')
+                  : t('ប្រេង', 'Fuel');
+            const updatedAt =
+              page === 'forex'
+                ? state.forexUpdatedAt
+                : page === 'gold'
+                  ? state.goldUpdatedAt
+                  : state.fuelUpdatedAt;
+            const lastDelta =
+              page === 'forex'
+                ? state.forexLastDelta
+                : page === 'gold'
+                  ? state.goldLastDelta
+                  : state.fuelLastDelta;
+            const checkedAt = lastCheckedAt[page];
+            const assetBusy = refreshingAsset[page];
+            const accentClass =
+              page === 'forex'
+                ? 'border-indigo-500/35 bg-indigo-50/70 dark:bg-indigo-950/25 text-indigo-800 dark:text-indigo-200'
+                : page === 'gold'
+                  ? 'border-amber-500/35 bg-amber-50/70 dark:bg-amber-950/25 text-amber-900 dark:text-amber-200'
+                  : 'border-teal-500/35 bg-teal-50/70 dark:bg-teal-950/25 text-teal-800 dark:text-teal-200';
+            const btnAccentClass =
+              page === 'forex'
+                ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                : page === 'gold'
+                  ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                  : 'bg-teal-600 hover:bg-teal-500 text-white';
+
+            return (
+              <section
+                aria-label={`កាលបរិច្ឆេទ និងលក្ខខណ្ឌអាប់ដេត ${pageTitle}`}
+                className={`rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs ${accentClass}`}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <CalendarClock className="w-4 h-4 shrink-0" />
+                  <span className="font-bold">
+                    {t(
+                      `អាប់ដេត${pageTitle}ចុងក្រោយ៖`,
+                      `${pageTitle} Last Updated:`
+                    )}
+                  </span>
+                  <span className="font-mono tabular-nums font-bold px-2 py-0.5 rounded-md bg-white/80 dark:bg-slate-900/80 border border-slate-300/60 dark:border-slate-700">
+                    {updatedAt || t('កំពុងទាញទិន្នន័យ...', 'Fetching...')}
+                  </span>
+                  {lastDelta && (
+                    <span className="px-2 py-0.5 rounded-md bg-white/70 dark:bg-slate-900/70 border border-slate-300/50 dark:border-slate-700 font-mono text-[11px]">
+                      {lastDelta}
+                    </span>
+                  )}
+                  <span className="text-[11px] opacity-75 font-mono tabular-nums">
+                    ({t('ពិនិត្យ៖', 'Checked:')} {checkedAt})
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {page === 'forex' && (
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium">
+                      <span>{t('លក្ខខណ្ឌអាប់ដេត៖ ≥', 'Trigger ≥')}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.5}
+                        value={state.forexMinChangeKhr}
+                        onChange={(e) => {
+                          const v = Math.max(0, Number(e.target.value) || 0);
+                          updateState((prev) => ({
+                            ...prev,
+                            forexMinChangeKhr: v,
+                          }));
+                        }}
+                        className="w-16 px-1.5 py-0.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono text-xs text-center"
+                      />
+                      <span>៛</span>
+                    </label>
+                  )}
+
+                  {page === 'gold' && (
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium">
+                      <span>{t('លក្ខខណ្ឌអាប់ដេត៖ ≥ $', 'Trigger ≥ $')}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.1}
+                        value={state.goldMinChangeUsd}
+                        onChange={(e) => {
+                          const v = Math.max(0, Number(e.target.value) || 0);
+                          updateState((prev) => ({
+                            ...prev,
+                            goldMinChangeUsd: v,
+                          }));
+                        }}
+                        className="w-16 px-1.5 py-0.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono text-xs text-center"
+                      />
+                      <span>/oz</span>
+                    </label>
+                  )}
+
+                  {page === 'fuel' && (
+                    <div className="inline-flex flex-wrap items-center gap-2 text-[11px] font-medium">
+                      <label className="inline-flex items-center gap-1">
+                        <span>Brent/WTI ≥ $</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={0.05}
+                          value={state.oilMinChangeUsd}
+                          onChange={(e) => {
+                            const v = Math.max(0, Number(e.target.value) || 0);
+                            updateState((prev) => ({
+                              ...prev,
+                              oilMinChangeUsd: v,
+                            }));
+                          }}
+                          className="w-14 px-1.5 py-0.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono text-xs text-center"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1">
+                        <span>{t('កម្ពុជា ≥', 'KH ≥')}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={5}
+                          value={state.fuelMinChangeKhr}
+                          onChange={(e) => {
+                            const v = Math.max(0, Number(e.target.value) || 0);
+                            updateState((prev) => ({
+                              ...prev,
+                              fuelMinChangeKhr: v,
+                            }));
+                          }}
+                          className="w-14 px-1.5 py-0.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono text-xs text-center"
+                        />
+                        <span>៛</span>
+                      </label>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={assetBusy}
+                    onClick={() => {
+                      unlockAudioContext();
+                      const resetSec =
+                        page === 'gold' ? 20 : page === 'forex' ? 45 : 60;
+                      countdownRef.current = {
+                        ...countdownRef.current,
+                        [page]: resetSec,
+                      };
+                      setAssetCountdown({...countdownRef.current});
+                      void fetchAssetData(page, {forceUpdate: true});
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-60 ${btnAccentClass}`}
+                  >
+                    <RefreshCw
+                      className={`w-3 h-3 ${assetBusy ? 'animate-spin' : ''}`}
+                    />
+                    <span>{t(`អាប់ដេតតែ${pageTitle}`, `Update ${pageTitle}`)}</span>
+                  </button>
+                </div>
               </section>
             );
           })()}
@@ -3668,8 +4457,15 @@ export default function MarketDashboard() {
                       <div className="flex flex-col sm:flex-row gap-2">
                         <input
                           type="text"
-                          value={telegramChatId}
-                          onChange={(e) => setTelegramChatId(e.target.value)}
+                          value={state.telegramChatId || telegramChatId}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setTelegramChatId(val);
+                            updateState((prev) => ({
+                              ...prev,
+                              telegramChatId: val,
+                            }));
+                          }}
                           placeholder="Telegram Chat ID (ឧ. -100123456789 ឬ @channel)"
                           className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-mono"
                         />
@@ -3686,6 +4482,91 @@ export default function MarketDashboard() {
                               : 'ផ្ញើទៅ Telegram ឥឡូវនេះ'}
                           </span>
                         </button>
+                      </div>
+
+                      {/* Automatic Telegram Market Reporting & Emergency Alert Settings */}
+                      <div className="pt-2.5 border-t border-slate-200 dark:border-slate-700/80 space-y-2.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-800 dark:text-slate-100">
+                            ផ្ញើរបាយការណ៍ និងជូនដំណឹងអាសន្នដោយស្វ័យប្រវត្តិ (Auto Telegram)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = !state.autoTelegramEnabled;
+                              updateState((prev) => ({
+                                ...prev,
+                                autoTelegramEnabled: next,
+                              }));
+                              showToast(
+                                next
+                                  ? 'បានបើកការផ្ញើសារទៅ Telegram ដោយស្វ័យប្រវត្តិ'
+                                  : 'បានបិទការផ្ញើសារទៅ Telegram ដោយស្វ័យប្រវត្តិ',
+                                'info'
+                              );
+                            }}
+                            className={`px-3 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                              state.autoTelegramEnabled
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {state.autoTelegramEnabled
+                              ? 'ស្វ័យប្រវត្តិ៖ បើក (ON)'
+                              : 'ស្វ័យប្រវត្តិ៖ បិទ (OFF)'}
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-4 text-slate-600 dark:text-slate-300">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={state.autoTelegramOnPriceChange}
+                              onChange={(e) =>
+                                updateState((prev) => ({
+                                  ...prev,
+                                  autoTelegramOnPriceChange: e.target.checked,
+                                }))
+                              }
+                              className="rounded border-slate-400"
+                            />
+                            <span>
+                              ផ្ញើពេលតម្លៃប្រែប្រួលត្រូវលក្ខខណ្ឌ (អត្រា/មាស/ប្រេង)
+                            </span>
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={state.autoTelegramOnAlert}
+                              onChange={(e) =>
+                                updateState((prev) => ({
+                                  ...prev,
+                                  autoTelegramOnAlert: e.target.checked,
+                                }))
+                              }
+                              className="rounded border-slate-400"
+                            />
+                            <span>
+                              ផ្ញើជូនដំណឹងអាសន្នពេលប៉ះគោលដៅដាស់តឿន (Price Alert)
+                            </span>
+                          </label>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isSendingTelegram}
+                            onClick={() =>
+                              handleSendTelegramMessage(
+                                `🚨 [សាកល្បងជូនដំណឹងអាសន្ន Telegram]\n• អត្រា ACLEDA: ទិញ ${state.acledaBuy ?? '--'} | លក់ ${state.acledaSell ?? '--'} ៛\n• មាស XAU/USD: ${state.goldOz !== null ? `$${state.goldOz.toFixed(2)}/oz` : '--'}\n• ប្រេងកម្ពុជា: សាំង ${state.khGasoline ?? '--'}៛ | ម៉ាស៊ូត ${state.khDiesel ?? '--'}៛\n• កាលបរិច្ឆេទ៖ ${formatFullDateTime(new Date())}`
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 font-semibold cursor-pointer"
+                          >
+                            <BellRing className="w-3.5 h-3.5" />
+                            <span>សាកល្បងផ្ញើជូនដំណឹងអាសន្នទៅ Telegram</span>
+                          </button>
+                        </div>
                       </div>
 
                       {telegramSendStatus && (
@@ -3774,7 +4655,7 @@ export default function MarketDashboard() {
                   <button
                     type="button"
                     disabled={isRefreshing}
-                    onClick={() => fetchLiveMarketData()}
+                    onClick={() => fetchAllAssetsIndependently(undefined, true)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
                   >
                     <RefreshCw

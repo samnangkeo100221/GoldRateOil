@@ -54,7 +54,7 @@ export interface MarketState {
   viewMode: 'desktop' | 'mobile';
   language: 'km' | 'en';
   activePage: 'forex' | 'gold' | 'fuel' | 'info';
-  timeframe: '1h' | '4h' | '1d' | '1M';
+  timeframe: '1h' | '4h' | '1d' | '1w' | '1M';
   ictEnabled: boolean;
   ictShowSweep: boolean;
   ictShowFvg: boolean;
@@ -73,6 +73,21 @@ export interface MarketState {
   goldSeries: number[];
   goldOhlc: OHLCPoint[];
   khGoldPremiumPerTael: number;
+  forexUpdatedAt: string | null;
+  goldUpdatedAt: string | null;
+  fuelUpdatedAt: string | null;
+  forexLastDelta: string | null;
+  goldLastDelta: string | null;
+  fuelLastDelta: string | null;
+  forexMinChangeKhr: number;
+  goldMinChangeUsd: number;
+  oilMinChangeUsd: number;
+  fuelMinChangeKhr: number;
+  soundEnabled: boolean;
+  telegramChatId: string;
+  autoTelegramEnabled: boolean;
+  autoTelegramOnPriceChange: boolean;
+  autoTelegramOnAlert: boolean;
   newsItems: NewsItem[];
   alerts: AlertItem[];
   portfolio: PortfolioItem[];
@@ -117,6 +132,21 @@ export const DEFAULT_MARKET_STATE: MarketState = {
   goldSeries: [],
   goldOhlc: [],
   khGoldPremiumPerTael: 0,
+  forexUpdatedAt: null,
+  goldUpdatedAt: null,
+  fuelUpdatedAt: null,
+  forexLastDelta: null,
+  goldLastDelta: null,
+  fuelLastDelta: null,
+  forexMinChangeKhr: 1,
+  goldMinChangeUsd: 0.5,
+  oilMinChangeUsd: 0.05,
+  fuelMinChangeKhr: 10,
+  soundEnabled: true,
+  telegramChatId: '',
+  autoTelegramEnabled: false,
+  autoTelegramOnPriceChange: true,
+  autoTelegramOnAlert: true,
   newsItems: [],
   alerts: [],
   portfolio: [],

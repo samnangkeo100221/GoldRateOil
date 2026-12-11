@@ -1,6 +1,19 @@
 'use client';
 
-import React, {useState} from 'react';
+import React, {useMemo} from 'react';
+import {
+  ResponsiveContainer,
+  ComposedChart,
+  Area,
+  Line,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ReferenceLine,
+  ReferenceArea,
+} from 'recharts';
 import {OHLCPoint, buildOHLC} from '@/lib/indicators';
 
 export interface ChartLineSeries {
@@ -39,6 +52,157 @@ interface MarketChartProps {
   rightDecimals?: number;
 }
 
+interface ChartDatum {
+  name: string;
+  primary: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  wickRange: [number, number];
+  [key: string]: string | number | [number, number] | undefined;
+}
+
+const BULL_COLOR = '#089981';
+const BEAR_COLOR = '#F23645';
+
+interface CandleBarShapeProps {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  payload?: ChartDatum;
+}
+
+function CandlestickShape(props: CandleBarShapeProps) {
+  const {x = 0, y = 0, width = 0, height = 0, payload} = props;
+  if (!payload) return null;
+  const {open, high, low, close} = payload;
+  const isBull = close >= open;
+  const color = isBull ? BULL_COLOR : BEAR_COLOR;
+
+  const span = high - low;
+  const cx = x + width / 2;
+  const barW = Math.max(6, Math.min(28, width * 0.72));
+  const topVal = Math.max(open, close);
+  const botVal = Math.min(open, close);
+
+  if (span <= 0 || height <= 0) {
+    return (
+      <g>
+        <line x1={cx} y1={y} x2={cx} y2={y + 2} stroke={color} strokeWidth={1.6} />
+        <rect
+          x={cx - barW / 2}
+          y={y}
+          width={barW}
+          height={2.5}
+          fill={color}
+          rx={1}
+        />
+      </g>
+    );
+  }
+
+  const ratioTop = (high - topVal) / span;
+  const ratioBot = (high - botVal) / span;
+  const bodyY = y + ratioTop * height;
+  const bodyBottom = y + ratioBot * height;
+  const bodyH = Math.max(2.5, bodyBottom - bodyY);
+
+  return (
+    <g>
+      <line
+        x1={cx}
+        y1={y}
+        x2={cx}
+        y2={y + height}
+        stroke={color}
+        strokeWidth={1.7}
+      />
+      <rect
+        x={cx - barW / 2}
+        y={bodyY}
+        width={barW}
+        height={bodyH}
+        fill={color}
+        rx={1}
+      />
+    </g>
+  );
+}
+
+interface CustomTooltipProps {
+  active?: boolean;
+  payload?: Array<{payload?: ChartDatum}>;
+  label?: string;
+  chartType: 'line' | 'candlestick';
+  primaryLabel: string;
+  extraLines: ChartLineSeries[];
+  decimals: number;
+  rightDecimals: number;
+}
+
+function CustomMarketTooltip({
+  active,
+  payload,
+  label,
+  chartType,
+  primaryLabel,
+  extraLines,
+  decimals,
+  rightDecimals,
+}: CustomTooltipProps) {
+  if (!active || !payload || !payload.length) return null;
+  const row = payload[0]?.payload;
+  if (!row) return null;
+
+  return (
+    <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 px-3 py-2 text-xs shadow-md font-mono tabular-nums space-y-1">
+      <div className="font-sans font-semibold text-slate-800 dark:text-slate-100">
+        កាលបរិច្ឆេទ: {label}
+      </div>
+      {chartType === 'candlestick' ? (
+        <div className="text-slate-700 dark:text-slate-200">
+          {primaryLabel}: O {row.open.toFixed(decimals)} | H{' '}
+          {row.high.toFixed(decimals)} | L {row.low.toFixed(decimals)} | C{' '}
+          {row.close.toFixed(decimals)}
+        </div>
+      ) : (
+        <div className="text-slate-700 dark:text-slate-200 font-semibold">
+          {primaryLabel}:{' '}
+          {row.primary.toLocaleString('en-US', {
+            minimumFractionDigits: decimals,
+            maximumFractionDigits: decimals,
+          })}
+        </div>
+      )}
+      {extraLines.map((line, idx) => {
+        const val = row[`extra_${idx}`];
+        if (typeof val !== 'number') return null;
+        const dec = line.yAxis === 'right' ? rightDecimals : decimals;
+        return (
+          <div
+            key={line.label}
+            className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300"
+          >
+            <span
+              className="inline-block w-2 h-2 rounded-full shrink-0"
+              style={{backgroundColor: line.color}}
+            />
+            <span>
+              {line.label}:{' '}
+              {val.toLocaleString('en-US', {
+                minimumFractionDigits: dec,
+                maximumFractionDigits: dec,
+              })}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function MarketChart({
   labels,
   chartType,
@@ -52,7 +216,106 @@ export default function MarketChart({
   decimals = 2,
   rightDecimals = 2,
 }: MarketChartProps) {
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const hasSecondaryAxis = extraLines.some((l) => l.yAxis === 'right');
+
+  const {chartData, primaryDomain, secondaryDomain, lastPrice, lastBadgeColor} =
+    useMemo(() => {
+      if (!primarySeries || primarySeries.length === 0) {
+        return {
+          chartData: [] as ChartDatum[],
+          primaryDomain: [0, 100] as [number, number],
+          secondaryDomain: [0, 100] as [number, number],
+          lastPrice: 0,
+          lastBadgeColor: primaryColor,
+        };
+      }
+
+      const ohlc: OHLCPoint[] =
+        primaryOhlc && primaryOhlc.length === primarySeries.length
+          ? primaryOhlc
+          : buildOHLC(primarySeries);
+
+      const rows: ChartDatum[] = primarySeries.map((val, i) => {
+        const c = ohlc[i] || {open: val, high: val, low: val, close: val};
+        const datum: ChartDatum = {
+          name: labels[i] ?? `${i + 1}`,
+          primary: val,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+          wickRange: [c.low, c.high],
+        };
+        extraLines.forEach((line, idx) => {
+          if (typeof line.data[i] === 'number') {
+            datum[`extra_${idx}`] = line.data[i];
+          }
+        });
+        return datum;
+      });
+
+      const primaryVals: number[] = [...primarySeries];
+      if (chartType === 'candlestick') {
+        ohlc.forEach((c) => primaryVals.push(c.high, c.low));
+      }
+      extraLines
+        .filter((l) => (l.yAxis || 'left') === 'left')
+        .forEach((l) => primaryVals.push(...l.data));
+      horizontalLevels.forEach((h) => primaryVals.push(h.value));
+      shadedZones.forEach((z) => primaryVals.push(z.low, z.high));
+
+      const rawMinP = Math.min(...primaryVals);
+      const rawMaxP = Math.max(...primaryVals);
+      const spanP = rawMaxP - rawMinP || Math.max(Math.abs(rawMaxP) * 0.02, 1);
+      const pDomain: [number, number] = [
+        Number((rawMinP - spanP * 0.08).toFixed(decimals)),
+        Number((rawMaxP + spanP * 0.08).toFixed(decimals)),
+      ];
+
+      const secVals: number[] = [];
+      extraLines
+        .filter((l) => l.yAxis === 'right')
+        .forEach((l) => secVals.push(...l.data));
+      const rawMinS = secVals.length ? Math.min(...secVals) : 0;
+      const rawMaxS = secVals.length ? Math.max(...secVals) : 100;
+      const spanS = rawMaxS - rawMinS || Math.max(Math.abs(rawMaxS) * 0.02, 1);
+      const sDomain: [number, number] = [
+        Number((rawMinS - spanS * 0.12).toFixed(rightDecimals)),
+        Number((rawMaxS + spanS * 0.12).toFixed(rightDecimals)),
+      ];
+
+      const lastC = ohlc[ohlc.length - 1];
+      const latest =
+        lastC !== undefined
+          ? lastC.close
+          : primarySeries[primarySeries.length - 1];
+      const latestBull = lastC !== undefined ? lastC.close >= lastC.open : true;
+      const badgeCol =
+        chartType === 'candlestick'
+          ? latestBull
+            ? BULL_COLOR
+            : BEAR_COLOR
+          : primaryColor;
+
+      return {
+        chartData: rows,
+        primaryDomain: pDomain,
+        secondaryDomain: sDomain,
+        lastPrice: latest,
+        lastBadgeColor: badgeCol,
+      };
+    }, [
+      primarySeries,
+      primaryOhlc,
+      labels,
+      extraLines,
+      chartType,
+      horizontalLevels,
+      shadedZones,
+      decimals,
+      rightDecimals,
+      primaryColor,
+    ]);
 
   if (!primarySeries || primarySeries.length === 0) {
     return (
@@ -62,100 +325,7 @@ export default function MarketChart({
     );
   }
 
-  const width = 860;
-  const height = 310;
-  const hasSecondaryAxis = extraLines.some((l) => l.yAxis === 'right');
-  const padLeft = hasSecondaryAxis ? 68 : 20;
-  const padRight = 84; // TradingView-style right price axis & current price tag badge
-  const padTop = 20;
-  const padBottom = 34;
-  const plotW = width - padLeft - padRight;
-  const plotH = height - padTop - padBottom;
-
-  const ohlc: OHLCPoint[] =
-    primaryOhlc && primaryOhlc.length === primarySeries.length
-      ? primaryOhlc
-      : buildOHLC(primarySeries);
-
-  // Compute Primary Axis range (rendered on the Right side like TradingView)
-  const primaryValues: number[] = [...primarySeries];
-  if (chartType === 'candlestick') {
-    ohlc.forEach((c) => {
-      primaryValues.push(c.high, c.low);
-    });
-  }
-  extraLines
-    .filter((l) => (l.yAxis || 'left') === 'left')
-    .forEach((l) => primaryValues.push(...l.data));
-  horizontalLevels.forEach((h) => primaryValues.push(h.value));
-  shadedZones.forEach((z) => primaryValues.push(z.low, z.high));
-
-  const rawMinP = primaryValues.length ? Math.min(...primaryValues) : 0;
-  const rawMaxP = primaryValues.length ? Math.max(...primaryValues) : 100;
-  const spanP = rawMaxP - rawMinP || Math.max(Math.abs(rawMaxP) * 0.02, 1);
-  const minP = rawMinP - spanP * 0.08;
-  const maxP = rawMaxP + spanP * 0.08;
-
-  // Compute Secondary Axis range if present (rendered on the Left side)
-  const secondaryValues: number[] = [];
-  extraLines
-    .filter((l) => l.yAxis === 'right')
-    .forEach((l) => secondaryValues.push(...l.data));
-  const rawMinS = secondaryValues.length ? Math.min(...secondaryValues) : 0;
-  const rawMaxS = secondaryValues.length ? Math.max(...secondaryValues) : 100;
-  const spanS = rawMaxS - rawMinS || Math.max(Math.abs(rawMaxS) * 0.02, 1);
-  const minS = rawMinS - spanS * 0.12;
-  const maxS = rawMaxS + spanS * 0.12;
-
-  const count = Math.max(labels.length, primarySeries.length);
-  const slotW = plotW / Math.max(1, count);
-
-  // Center each candle in its horizontal slot so wide bodies sit side-by-side cleanly
-  const getX = (i: number) => {
-    return padLeft + (i + 0.5) * slotW;
-  };
-
-  const getYPrimary = (val: number) => {
-    return padTop + plotH - ((val - minP) / (maxP - minP || 1)) * plotH;
-  };
-
-  const getYSecondary = (val: number) => {
-    return padTop + plotH - ((val - minS) / (maxS - minS || 1)) * plotH;
-  };
-
-  const gridTicks = [0, 0.25, 0.5, 0.75, 1];
-
-  const primaryPoints = primarySeries
-    .map((v, i) => `${getX(i).toFixed(1)},${getYPrimary(v).toFixed(1)}`)
-    .join(' ');
-
-  const areaPoints =
-    primarySeries.length > 1
-      ? `${getX(0).toFixed(1)},${(padTop + plotH).toFixed(1)} ${primaryPoints} ${getX(
-          primarySeries.length - 1
-        ).toFixed(1)},${(padTop + plotH).toFixed(1)}`
-      : '';
-
-  // Latest candle price & color for TradingView-style current price line and right-axis badge
-  const lastCandle = ohlc[ohlc.length - 1];
-  const lastPrice =
-    lastCandle !== undefined
-      ? lastCandle.close
-      : primarySeries[primarySeries.length - 1];
-  const lastIsBull =
-    lastCandle !== undefined ? lastCandle.close >= lastCandle.open : true;
-  const bullColor = '#089981'; // TradingView Teal-Green
-  const bearColor = '#F23645'; // TradingView Crimson-Red
-  const lastBadgeColor =
-    chartType === 'candlestick'
-      ? lastIsBull
-        ? bullColor
-        : bearColor
-      : primaryColor;
-  const lastY = getYPrimary(lastPrice);
-
-  // Candle bar width: ~70% of slot width (matches user screenshot proportions)
-  const candleBarW = Math.max(10, Math.min(34, slotW * 0.7));
+  const gradId = `recharts-fill-${primaryColor.replace(/[^a-zA-Z0-9]/g, '')}`;
 
   return (
     <div className="relative w-full">
@@ -166,11 +336,11 @@ export default function MarketChart({
             <span className="inline-flex items-center gap-0.5">
               <span
                 className="inline-block w-2 h-3"
-                style={{backgroundColor: bullColor}}
+                style={{backgroundColor: BULL_COLOR}}
               />
               <span
                 className="inline-block w-2 h-3"
-                style={{backgroundColor: bearColor}}
+                style={{backgroundColor: BEAR_COLOR}}
               />
             </span>
           ) : (
@@ -220,358 +390,170 @@ export default function MarketChart({
         ))}
       </div>
 
-      {/* SVG Canvas */}
-      <div className="relative h-68 sm:h-80 w-full select-none">
-        <svg
-          viewBox={`0 0 ${width} ${height}`}
-          className="w-full h-full overflow-visible"
-          onMouseLeave={() => setHoverIdx(null)}
-        >
-          {/* Vertical Dotted Grid Lines */}
-          {labels.map((_, i) => {
-            if (count > 12 && i % 2 !== 0) return null;
-            const x = getX(i);
-            return (
-              <line
-                key={`vgrid-${i}`}
-                x1={x}
-                y1={padTop}
-                x2={x}
-                y2={padTop + plotH}
-                className="stroke-slate-200/80 dark:stroke-slate-800/80"
-                strokeWidth="1"
-                strokeDasharray="2 3"
-              />
-            );
-          })}
+      {/* Recharts Interactive ComposedChart */}
+      <div className="w-full h-[300px] sm:h-[330px] select-none">
+        <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+          <ComposedChart
+            data={chartData}
+            margin={{top: 12, right: 12, left: hasSecondaryAxis ? 4 : 0, bottom: 8}}
+          >
+            <defs>
+              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="5%" stopColor={primaryColor} stopOpacity={0.28} />
+                <stop offset="95%" stopColor={primaryColor} stopOpacity={0.02} />
+              </linearGradient>
+            </defs>
 
-          {/* Horizontal Dotted Grid Lines & Price Axis Ticks */}
-          {gridTicks.map((t, idx) => {
-            const y = padTop + plotH * (1 - t);
-            const valP = minP + t * (maxP - minP);
-            const valS = minS + t * (maxS - minS);
-            return (
-              <g key={idx}>
-                <line
-                  x1={padLeft}
-                  y1={y}
-                  x2={width - padRight}
-                  y2={y}
-                  className="stroke-slate-200 dark:stroke-slate-800"
-                  strokeWidth="1"
-                  strokeDasharray="2 3"
-                />
-                {/* Right-side Primary Price Axis Labels (TradingView style) */}
-                <text
-                  x={width - padRight + 10}
-                  y={y + 4}
-                  textAnchor="start"
-                  className="fill-slate-600 dark:fill-slate-300 text-[11.5px] font-mono tabular-nums font-medium"
-                >
-                  {valP.toLocaleString('en-US', {
-                    minimumFractionDigits: decimals,
-                    maximumFractionDigits: decimals,
-                  })}
-                </text>
-                {/* Left-side Secondary Axis Labels (when dual-axis is active) */}
-                {hasSecondaryAxis && (
-                  <text
-                    x={padLeft - 8}
-                    y={y + 4}
-                    textAnchor="end"
-                    className="fill-emerald-600 dark:fill-emerald-400 text-[11px] font-mono tabular-nums"
-                  >
-                    {valS.toLocaleString('en-US', {
-                      minimumFractionDigits: rightDecimals,
-                      maximumFractionDigits: rightDecimals,
-                    })}
-                  </text>
-                )}
-              </g>
-            );
-          })}
-
-          {/* Shaded ICT Zones (FVG Imbalance Zone / Order Block Zone) */}
-          {shadedZones.map((zone) => {
-            const yTop = getYPrimary(Math.max(zone.high, zone.low));
-            const yBot = getYPrimary(Math.min(zone.high, zone.low));
-            const boxH = Math.max(Math.abs(yBot - yTop), 4);
-            return (
-              <g key={zone.label}>
-                <rect
-                  x={padLeft}
-                  y={yTop}
-                  width={plotW}
-                  height={boxH}
-                  fill={zone.color}
-                  fillOpacity="0.14"
-                />
-                <line
-                  x1={padLeft}
-                  y1={yTop}
-                  x2={width - padRight}
-                  y2={yTop}
-                  stroke={zone.color}
-                  strokeWidth="1"
-                  strokeDasharray="3 3"
-                />
-                <line
-                  x1={padLeft}
-                  y1={yBot}
-                  x2={width - padRight}
-                  y2={yBot}
-                  stroke={zone.color}
-                  strokeWidth="1"
-                  strokeDasharray="3 3"
-                />
-              </g>
-            );
-          })}
-
-          {/* Horizontal ICT Levels (BSL / SSL / CE) */}
-          {horizontalLevels.map((lvl) => {
-            const y = getYPrimary(lvl.value);
-            return (
-              <g key={lvl.label}>
-                <line
-                  x1={padLeft}
-                  y1={y}
-                  x2={width - padRight}
-                  y2={y}
-                  stroke={lvl.color}
-                  strokeWidth="1.5"
-                  strokeDasharray="6 4"
-                />
-              </g>
-            );
-          })}
-
-          {/* Primary Series: Line or TradingView-Style Candlestick */}
-          {chartType === 'line' ? (
-            <g>
-              {areaPoints && (
-                <polygon
-                  points={areaPoints}
-                  fill={primaryColor}
-                  fillOpacity="0.1"
-                />
-              )}
-              <polyline
-                fill="none"
-                stroke={primaryColor}
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                points={primaryPoints}
-              />
-              {primarySeries.map((v, i) => (
-                <circle
-                  key={i}
-                  cx={getX(i)}
-                  cy={getYPrimary(v)}
-                  r={hoverIdx === i ? 5 : 3}
-                  fill={primaryColor}
-                />
-              ))}
-            </g>
-          ) : (
-            <g>
-              {ohlc.map((c, i) => {
-                const x = getX(i);
-                const yHigh = getYPrimary(c.high);
-                const yLow = getYPrimary(c.low);
-                const yOpen = getYPrimary(c.open);
-                const yClose = getYPrimary(c.close);
-                const isBull = c.close >= c.open;
-                const color = isBull ? bullColor : bearColor;
-                const top = Math.min(yOpen, yClose);
-                const bodyH = Math.max(Math.abs(yClose - yOpen), 2.5);
-                return (
-                  <g key={i}>
-                    {/* Centered High-Low Wick */}
-                    <line
-                      x1={x}
-                      y1={yHigh}
-                      x2={x}
-                      y2={yLow}
-                      stroke={color}
-                      strokeWidth="1.8"
-                    />
-                    {/* Crisp Wide Rectangular Candle Body */}
-                    <rect
-                      x={x - candleBarW / 2}
-                      y={top}
-                      width={candleBarW}
-                      height={bodyH}
-                      fill={color}
-                    />
-                  </g>
-                );
-              })}
-            </g>
-          )}
-
-          {/* Extra Overlay Lines (EMA, Bollinger, Secondary Series) */}
-          {extraLines.map((line) => {
-            const pts = line.data
-              .map((v, i) => {
-                const x = getX(i);
-                const y =
-                  line.yAxis === 'right'
-                    ? getYSecondary(v)
-                    : getYPrimary(v);
-                return `${x.toFixed(1)},${y.toFixed(1)}`;
-              })
-              .join(' ');
-            return (
-              <g key={line.label}>
-                <polyline
-                  fill="none"
-                  stroke={line.color}
-                  strokeWidth={line.dashed ? '1.5' : '2'}
-                  strokeDasharray={line.dashed ? '4 4' : undefined}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  points={pts}
-                />
-                {!line.dashed &&
-                  line.data.map((v, i) => (
-                    <circle
-                      key={i}
-                      cx={getX(i)}
-                      cy={
-                        line.yAxis === 'right'
-                          ? getYSecondary(v)
-                          : getYPrimary(v)
-                      }
-                      r={hoverIdx === i ? 4 : 2.5}
-                      fill={line.color}
-                    />
-                  ))}
-              </g>
-            );
-          })}
-
-          {/* TradingView-style Dotted Current Price Line & Highlighted Right-Axis Price Badge */}
-          <g>
-            <line
-              x1={padLeft}
-              y1={lastY}
-              x2={width - padRight}
-              y2={lastY}
-              stroke={lastBadgeColor}
-              strokeWidth="1.25"
-              strokeDasharray="2 3"
-            />
-            <rect
-              x={width - padRight + 4}
-              y={lastY - 11}
-              width={padRight - 6}
-              height={22}
-              rx="4"
-              fill={lastBadgeColor}
-            />
-            <text
-              x={width - padRight + 10}
-              y={lastY + 4}
-              textAnchor="start"
-              className="fill-white text-[11.5px] font-mono tabular-nums font-bold"
-            >
-              {lastPrice.toLocaleString('en-US', {
-                minimumFractionDigits: decimals,
-                maximumFractionDigits: decimals,
-              })}
-            </text>
-          </g>
-
-          {/* Hover Crosshair Guideline */}
-          {hoverIdx !== null && (
-            <line
-              x1={getX(hoverIdx)}
-              y1={padTop}
-              x2={getX(hoverIdx)}
-              y2={padTop + plotH}
-              className="stroke-slate-400 dark:stroke-slate-500"
-              strokeWidth="1"
+            <CartesianGrid
               strokeDasharray="3 3"
+              stroke="rgba(148, 163, 184, 0.22)"
+              vertical={true}
             />
-          )}
 
-          {/* X-Axis Labels */}
-          {labels.map((lbl, i) => {
-            if (count > 12 && i % 2 !== 0 && i !== count - 1) return null;
-            const x = getX(i);
-            return (
-              <text
-                key={i}
-                x={x}
-                y={height - 10}
-                textAnchor="middle"
-                className="fill-slate-500 dark:fill-slate-400 text-[11px] font-mono tabular-nums"
-              >
-                {lbl}
-              </text>
-            );
-          })}
+            <XAxis
+              dataKey="name"
+              tick={{fontSize: 11, fill: '#94a3b8'}}
+              tickLine={false}
+              axisLine={{stroke: 'rgba(148, 163, 184, 0.25)'}}
+              minTickGap={22}
+            />
 
-          {/* Invisible Interactive Hover Columns */}
-          {labels.map((_, i) => {
-            const x = padLeft + i * slotW;
-            return (
-              <rect
-                key={i}
-                x={x}
-                y={padTop}
-                width={slotW}
-                height={plotH}
-                fill="transparent"
-                className="cursor-crosshair"
-                onMouseEnter={() => setHoverIdx(i)}
-              />
-            );
-          })}
-        </svg>
-
-        {/* Floating Tooltip on Hover */}
-        {hoverIdx !== null && primarySeries[hoverIdx] !== undefined && (
-          <div className="pointer-events-none absolute top-2 left-6 z-10 rounded-lg border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 px-3 py-2 text-xs shadow-sm font-mono tabular-nums">
-            <div className="font-sans font-semibold text-slate-700 dark:text-slate-200 mb-1">
-              កាលបរិច្ឆេទ: {labels[hoverIdx]}
-            </div>
-            {chartType === 'candlestick' && ohlc[hoverIdx] ? (
-              <div className="text-slate-600 dark:text-slate-300">
-                {primaryLabel}: O {ohlc[hoverIdx].open.toFixed(decimals)} | H{' '}
-                {ohlc[hoverIdx].high.toFixed(decimals)} | L{' '}
-                {ohlc[hoverIdx].low.toFixed(decimals)} | C{' '}
-                {ohlc[hoverIdx].close.toFixed(decimals)}
-              </div>
-            ) : (
-              <div className="text-slate-600 dark:text-slate-300">
-                {primaryLabel}:{' '}
-                {primarySeries[hoverIdx].toLocaleString('en-US', {
+            {/* Primary Price Axis on Right (TradingView-style) */}
+            <YAxis
+              yAxisId="primary"
+              orientation="right"
+              domain={primaryDomain}
+              tick={{fontSize: 11, fill: '#94a3b8'}}
+              tickLine={false}
+              axisLine={false}
+              width={72}
+              tickFormatter={(val: number) =>
+                Number(val).toLocaleString('en-US', {
                   minimumFractionDigits: decimals,
                   maximumFractionDigits: decimals,
-                })}
-              </div>
+                })
+              }
+            />
+
+            {/* Optional Secondary Axis on Left (Dual-axis charts) */}
+            {hasSecondaryAxis && (
+              <YAxis
+                yAxisId="secondary"
+                orientation="left"
+                domain={secondaryDomain}
+                tick={{fontSize: 11, fill: '#10b981'}}
+                tickLine={false}
+                axisLine={false}
+                width={62}
+                tickFormatter={(val: number) =>
+                  Number(val).toLocaleString('en-US', {
+                    minimumFractionDigits: rightDecimals,
+                    maximumFractionDigits: rightDecimals,
+                  })
+                }
+              />
             )}
-            {extraLines.map((l) =>
-              l.data[hoverIdx] !== undefined ? (
-                <div
-                  key={l.label}
-                  className="text-slate-500 dark:text-slate-400"
-                >
-                  {l.label}:{' '}
-                  {l.data[hoverIdx].toLocaleString('en-US', {
-                    minimumFractionDigits:
-                      l.yAxis === 'right' ? rightDecimals : decimals,
-                    maximumFractionDigits:
-                      l.yAxis === 'right' ? rightDecimals : decimals,
-                  })}
-                </div>
-              ) : null
+
+            <Tooltip
+              content={
+                <CustomMarketTooltip
+                  chartType={chartType}
+                  primaryLabel={primaryLabel}
+                  extraLines={extraLines}
+                  decimals={decimals}
+                  rightDecimals={rightDecimals}
+                />
+              }
+            />
+
+            {/* Shaded ICT Zones (FVG Imbalance / Order Block) */}
+            {shadedZones.map((zone) => (
+              <ReferenceArea
+                key={zone.label}
+                yAxisId="primary"
+                y1={Math.min(zone.low, zone.high)}
+                y2={Math.max(zone.low, zone.high)}
+                fill={zone.color}
+                fillOpacity={0.14}
+                stroke={zone.color}
+                strokeDasharray="3 3"
+                strokeOpacity={0.6}
+              />
+            ))}
+
+            {/* Horizontal ICT Levels (BSL / SSL / CE 50%) */}
+            {horizontalLevels.map((lvl) => (
+              <ReferenceLine
+                key={lvl.label}
+                yAxisId="primary"
+                y={lvl.value}
+                stroke={lvl.color}
+                strokeWidth={1.4}
+                strokeDasharray="6 4"
+              />
+            ))}
+
+            {/* Current Price Dotted Reference Line */}
+            <ReferenceLine
+              yAxisId="primary"
+              y={lastPrice}
+              stroke={lastBadgeColor}
+              strokeWidth={1.3}
+              strokeDasharray="2 3"
+              label={{
+                value: lastPrice.toLocaleString('en-US', {
+                  minimumFractionDigits: decimals,
+                  maximumFractionDigits: decimals,
+                }),
+                position: 'insideTopRight',
+                fill: lastBadgeColor,
+                fontSize: 11,
+                fontWeight: 700,
+              }}
+            />
+
+            {/* Primary Series: Line/Area or Custom Recharts Candlestick Bar */}
+            {chartType === 'line' ? (
+              <Area
+                yAxisId="primary"
+                type="monotone"
+                dataKey="primary"
+                name={primaryLabel}
+                stroke={primaryColor}
+                strokeWidth={2.5}
+                fill={`url(#${gradId})`}
+                dot={{r: 2.5, fill: primaryColor}}
+                activeDot={{r: 5, fill: primaryColor}}
+                isAnimationActive={false}
+              />
+            ) : (
+              <Bar
+                yAxisId="primary"
+                dataKey="wickRange"
+                name={primaryLabel}
+                shape={<CandlestickShape />}
+                isAnimationActive={false}
+              />
             )}
-          </div>
-        )}
+
+            {/* Extra Overlay Lines (EMA, Bollinger Bands, Secondary Series) */}
+            {extraLines.map((line, idx) => (
+              <Line
+                key={line.label}
+                yAxisId={line.yAxis === 'right' ? 'secondary' : 'primary'}
+                type="monotone"
+                dataKey={`extra_${idx}`}
+                name={line.label}
+                stroke={line.color}
+                strokeWidth={line.dashed ? 1.5 : 2}
+                strokeDasharray={line.dashed ? '4 4' : undefined}
+                dot={line.dashed ? false : {r: 2.5, fill: line.color}}
+                activeDot={{r: 4, fill: line.color}}
+                isAnimationActive={false}
+              />
+            ))}
+          </ComposedChart>
+        </ResponsiveContainer>
       </div>
     </div>
   );

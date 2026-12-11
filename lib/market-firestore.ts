@@ -93,11 +93,13 @@ export async function syncMarketDataToFirestore(
   const chiPrice = taelPrice / 10;
 
   const feedPath = 'market_feeds/current';
-  const validTf: '1h' | '4h' | '1d' | '1M' = ['1h', '4h', '1d', '1M'].includes(
-    state.timeframe
-  )
-    ? state.timeframe
-    : '1d';
+  const validTf: '1h' | '4h' | '1d' | '1M' =
+    state.timeframe === '1h' ||
+    state.timeframe === '4h' ||
+    state.timeframe === '1d' ||
+    state.timeframe === '1M'
+      ? state.timeframe
+      : '1d';
 
   try {
     await setDoc(doc(db, 'market_feeds', 'current'), {
