@@ -389,7 +389,53 @@ export async function GET(req: NextRequest) {
   let fuelLabels: string[] = [];
   let khGasoline: number | null = null;
   let khDiesel: number | null = null;
+  let khFuelAsOf: string | null = null;
   const t0Oil = Date.now();
+
+  const parseGlobalPetrolPricesKhr = (
+    html: string
+  ): {priceKhr: number | null; updatedDate: string | null} => {
+    let priceKhr: number | null = null;
+    let usdPerLiter: number | null = null;
+
+    // Strategy 1: Scan ALL "Current price" table rows (the 1st table is USD/Liter, the 2nd table is KHR/Liter)
+    const rowRegex =
+      /Current price<\/td>\s*<td[^>]*>\s*([0-9,]+(?:\.[0-9]+)?)\s*<\/td>/gi;
+    for (const match of html.matchAll(rowRegex)) {
+      const val = Number(match[1].replace(/,/g, ''));
+      if (val >= 1500 && val <= 15000) {
+        priceKhr = Math.round(val);
+        break;
+      } else if (val >= 0.4 && val <= 4.0 && usdPerLiter === null) {
+        usdPerLiter = val;
+      }
+    }
+
+    // Strategy 2: Fallback to the narrative summary ("KHR 5,000.00 per liter or USD 1.23")
+    if (priceKhr === null) {
+      const summaryMatch = html.match(
+        /KHR\s*([0-9,]+(?:\.[0-9]+)?)\s*per\s*liter\s*or\s*USD/i
+      );
+      if (summaryMatch) {
+        const val = Number(summaryMatch[1].replace(/,/g, ''));
+        if (val >= 1500 && val <= 15000) {
+          priceKhr = Math.round(val);
+        }
+      }
+    }
+
+    // Strategy 3: If only USD/Liter was parsed and live interRate exists, convert directly
+    if (priceKhr === null && usdPerLiter !== null && interRate !== null) {
+      priceKhr = Math.round((usdPerLiter * interRate) / 50) * 50;
+    }
+
+    const dateMatch = html.match(
+      /(?:updated on|latest update from)\s*([0-9]{1,2}-[A-Za-z]{3}-[0-9]{4})/i
+    );
+    const updatedDate = dateMatch ? dateMatch[1].trim() : null;
+
+    return {priceKhr, updatedDate};
+  };
 
   try {
     const [brentResp, wtiResp, khGasResp, khDieResp] =
@@ -401,10 +447,14 @@ export async function GET(req: NextRequest) {
           'https://query1.finance.yahoo.com/v8/finance/chart/CL=F?interval=1d&range=5d'
         ),
         fetchWithTimeout(
-          'https://www.globalpetrolprices.com/Cambodia/gasoline_prices/'
+          'https://www.globalpetrolprices.com/Cambodia/gasoline_prices/',
+          {},
+          9000
         ),
         fetchWithTimeout(
-          'https://www.globalpetrolprices.com/Cambodia/diesel_prices/'
+          'https://www.globalpetrolprices.com/Cambodia/diesel_prices/',
+          {},
+          9000
         ),
       ]);
 
@@ -431,27 +481,23 @@ export async function GET(req: NextRequest) {
 
     if (khGasResp.status === 'fulfilled' && khGasResp.value.ok) {
       const gasHtml = await khGasResp.value.text();
-      const m = gasHtml.match(
-        /Current price<\/td>\s*<td[^>]*>\s*([0-9,]+(?:\.[0-9]+)?)\s*<\/td>/i
-      );
-      if (m) {
-        const val = Number(m[1].replace(/,/g, ''));
-        if (val >= 2000 && val <= 10000) {
-          khGasoline = Math.round(val);
-        }
+      const parsedGas = parseGlobalPetrolPricesKhr(gasHtml);
+      if (parsedGas.priceKhr !== null) {
+        khGasoline = parsedGas.priceKhr;
+      }
+      if (parsedGas.updatedDate) {
+        khFuelAsOf = parsedGas.updatedDate;
       }
     }
 
     if (khDieResp.status === 'fulfilled' && khDieResp.value.ok) {
       const dieHtml = await khDieResp.value.text();
-      const m = dieHtml.match(
-        /Current price<\/td>\s*<td[^>]*>\s*([0-9,]+(?:\.[0-9]+)?)\s*<\/td>/i
-      );
-      if (m) {
-        const val = Number(m[1].replace(/,/g, ''));
-        if (val >= 2000 && val <= 10000) {
-          khDiesel = Math.round(val);
-        }
+      const parsedDie = parseGlobalPetrolPricesKhr(dieHtml);
+      if (parsedDie.priceKhr !== null) {
+        khDiesel = parsedDie.priceKhr;
+      }
+      if (!khFuelAsOf && parsedDie.updatedDate) {
+        khFuelAsOf = parsedDie.updatedDate;
       }
     }
   } catch {
@@ -460,16 +506,21 @@ export async function GET(req: NextRequest) {
 
   diagnostics.oil = {
     source: 'Yahoo Finance (BZ=F / CL=F) & GlobalPetrolPrices Cambodia',
-    status: brentOil !== null || khGasoline !== null ? 'LIVE' : 'NO_DATA',
+    status:
+      brentOil !== null || khGasoline !== null || khDiesel !== null
+        ? 'LIVE'
+        : 'NO_DATA',
     latencyMs: Date.now() - t0Oil,
-    detail: [
-      brentOil !== null ? `Brent $${brentOil.toFixed(2)}` : null,
-      wtiOil !== null ? `WTI $${wtiOil.toFixed(2)}` : null,
-      khGasoline !== null ? `សាំង ${khGasoline.toLocaleString()}៛` : null,
-      khDiesel !== null ? `ម៉ាស៊ូត ${khDiesel.toLocaleString()}៛` : null,
-    ]
-      .filter(Boolean)
-      .join(' · ') || 'មិនអាចទាញទិន្នន័យប្រេងបាន',
+    detail:
+      [
+        brentOil !== null ? `Brent $${brentOil.toFixed(2)}` : null,
+        wtiOil !== null ? `WTI $${wtiOil.toFixed(2)}` : null,
+        khGasoline !== null ? `សាំង ${khGasoline.toLocaleString()}៛` : null,
+        khDiesel !== null ? `ម៉ាស៊ូត ${khDiesel.toLocaleString()}៛` : null,
+        khFuelAsOf ? `(${khFuelAsOf})` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ') || 'មិនអាចទាញទិន្នន័យប្រេងបាន',
   };
 
   return NextResponse.json({
@@ -494,6 +545,7 @@ export async function GET(req: NextRequest) {
     fuelLabels,
     khGasoline,
     khDiesel,
+    khFuelAsOf,
     diagnostics,
     telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN),
     defaultChatId: process.env.TELEGRAM_CHAT_ID || '',
