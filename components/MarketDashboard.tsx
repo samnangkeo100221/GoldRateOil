@@ -4817,7 +4817,7 @@ export default function MarketDashboard() {
                 />
                 <RiskAndNewsCenterPanel
                   state={state}
-                  nowMs={nowMs || Date.now()}
+                  nowMs={nowMs}
                   calendarEvents={calendarEvents}
                   onUpdateCalendarEvent={(id, field, value) => {
                     setCalendarEvents((prev) =>

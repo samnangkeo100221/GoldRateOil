@@ -1,5 +1,5 @@
-import MarketDashboard from '@/components/MarketDashboard';
+import MarketDashboardLoader from '@/components/MarketDashboardLoader';
 
 export default function HomePage() {
-  return <MarketDashboard />;
+  return <MarketDashboardLoader />;
 }
