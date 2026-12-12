@@ -49,7 +49,12 @@ import {
   syncMarketDataToFirestore,
   subscribeToCurrentMarketFeed,
 } from '@/lib/market-firestore';
-import {playMarketRingtone, unlockAudioContext} from '@/lib/sound-alert';
+import {
+  playMarketRingtone,
+  stopMarketSpeech,
+  unlockAudioContext,
+  MarketSpeechAsset,
+} from '@/lib/sound-alert';
 import MarketChart, {
   ChartLineSeries,
   HorizontalLevel,
@@ -137,6 +142,37 @@ function formatCountdownTimer(totalSeconds: number, lang: 'km' | 'en'): string {
   return lang === 'en'
     ? `${pad(hours)}h : ${pad(minutes)}m : ${pad(seconds)}s`
     : `${pad(hours)}ម៉ : ${pad(minutes)}នា : ${pad(seconds)}វិ`;
+}
+
+function isAssetMarketOpen(
+  page: 'forex' | 'gold' | 'fuel',
+  nowMs: number
+): boolean {
+  const effectiveNow = nowMs > 0 ? nowMs : Date.now();
+  const ictDate = new Date(effectiveNow + 7 * 3600 * 1000);
+  const ictDay = ictDate.getUTCDay(); // 0 = Sun .. 6 = Sat
+  const ictHour = ictDate.getUTCHours();
+  const ictMin = ictDate.getUTCMinutes();
+  const ictSec = ictDate.getUTCSeconds();
+  const secOfDay = ictHour * 3600 + ictMin * 60 + ictSec;
+  const secOfWeek = ictDay * 86400 + secOfDay;
+
+  const weekCloseSec = 6 * 86400 + 4 * 3600; // Sat 04:00 ICT
+  if (page === 'forex') {
+    const weekOpenSec = 1 * 86400 + 4 * 3600; // Mon 04:00 ICT
+    const isWeekendClosed =
+      secOfWeek < weekOpenSec || secOfWeek >= weekCloseSec;
+    const isDailyRollover =
+      !isWeekendClosed && ictDay >= 2 && ictDay <= 5 && ictHour === 4;
+    return !isWeekendClosed && !isDailyRollover;
+  }
+
+  // Gold & Fuel: Mon 05:00 ICT -> Sat 04:00 ICT, daily break Tue–Fri 04:00–05:00 ICT
+  const weekOpenSec = 1 * 86400 + 5 * 3600;
+  const isWeekendClosed = secOfWeek < weekOpenSec || secOfWeek >= weekCloseSec;
+  const isDailyBreak =
+    !isWeekendClosed && ictDay >= 2 && ictDay <= 5 && ictHour === 4;
+  return !isWeekendClosed && !isDailyBreak;
 }
 
 function computeAssetMarketSession(
@@ -959,7 +995,13 @@ export default function MarketDashboard() {
           if (!triggeredAlertsRef.current.has(a.id)) {
             triggeredAlertsRef.current.add(a.id);
             if (currentState.soundEnabled) {
-              playMarketRingtone('alert');
+              const speechAsset: MarketSpeechAsset =
+                a.asset === 'GOLD' || a.asset === 'GOLD_TAEL'
+                  ? 'gold'
+                  : a.asset === 'BRENT_OIL' || a.asset === 'KH_GASOLINE'
+                    ? 'fuel'
+                    : 'forex';
+              playMarketRingtone('alert', speechAsset);
             }
             const labelMap: Record<string, string> = {
               GOLD: 'មាស XAU/USD',
@@ -1192,7 +1234,10 @@ export default function MarketDashboard() {
 
                 if (metThreshold && !isInitial) {
                   if (prev.soundEnabled) {
-                    playMarketRingtone(primaryDelta >= 0 ? 'up' : 'down');
+                    playMarketRingtone(
+                      primaryDelta >= 0 ? 'up' : 'down',
+                      'forex'
+                    );
                   }
                   showToast(
                     `🔔 អត្រាប្ដូរប្រាក់ប្រែប្រួល (${deltaSummary}) · ${fullDateTime}`,
@@ -1262,7 +1307,7 @@ export default function MarketDashboard() {
 
                 if (metThreshold && !isInitial && goldDelta !== null) {
                   if (prev.soundEnabled) {
-                    playMarketRingtone(goldDelta >= 0 ? 'up' : 'down');
+                    playMarketRingtone(goldDelta >= 0 ? 'up' : 'down', 'gold');
                   }
                   showToast(
                     `🔔 តម្លៃមាសប្រែប្រួល (${deltaSummary}) · ${fullDateTime}`,
@@ -1414,7 +1459,10 @@ export default function MarketDashboard() {
 
                 if (metThreshold && !isInitial) {
                   if (prev.soundEnabled) {
-                    playMarketRingtone(primaryDelta >= 0 ? 'up' : 'down');
+                    playMarketRingtone(
+                      primaryDelta >= 0 ? 'up' : 'down',
+                      'fuel'
+                    );
                   }
                   showToast(
                     `🔔 តម្លៃប្រេងប្រែប្រួល (${deltaSummary}) · ${fullDateTime}`,
@@ -1531,26 +1579,31 @@ export default function MarketDashboard() {
   }, [showMarketScheduleCards]);
 
   // Independent Auto-Polling Timers: Gold every 20s, Forex every 45s, Fuel every 60s
-  // Only updates & rings for the specific asset that crosses its configured change threshold
+  // Automatically pauses polling for any asset whose international market is CLOSED or on maintenance break.
   useEffect(() => {
     if (!autoRefreshEnabled) return;
     const timer = setInterval(() => {
+      const now = Date.now();
+      const forexOpen = isAssetMarketOpen('forex', now);
+      const goldOpen = isAssetMarketOpen('gold', now);
+      const fuelOpen = isAssetMarketOpen('fuel', now);
+
       const next = {
-        forex: countdownRef.current.forex - 1,
-        gold: countdownRef.current.gold - 1,
-        fuel: countdownRef.current.fuel - 1,
+        forex: forexOpen ? countdownRef.current.forex - 1 : 45,
+        gold: goldOpen ? countdownRef.current.gold - 1 : 20,
+        fuel: fuelOpen ? countdownRef.current.fuel - 1 : 60,
       };
       const toFetch: Array<'forex' | 'gold' | 'fuel'> = [];
 
-      if (next.gold <= 0) {
+      if (goldOpen && next.gold <= 0) {
         next.gold = 20;
         toFetch.push('gold');
       }
-      if (next.forex <= 0) {
+      if (forexOpen && next.forex <= 0) {
         next.forex = 45;
         toFetch.push('forex');
       }
-      if (next.fuel <= 0) {
+      if (fuelOpen && next.fuel <= 0) {
         next.fuel = 60;
         toFetch.push('fuel');
       }
@@ -1597,7 +1650,13 @@ export default function MarketDashboard() {
         preNewsSentRef.current.add(dedupKey);
 
         if (curr.soundEnabled) {
-          playMarketRingtone('alert');
+          const speechAsset: MarketSpeechAsset =
+            curr.activePage === 'gold'
+              ? 'gold'
+              : curr.activePage === 'fuel'
+                ? 'fuel'
+                : 'forex';
+          playMarketRingtone('alert', speechAsset);
         }
         const msg = `⚠️ [ព្រមានមុនព័ត៌មានក្រហម USD — នៅសល់ ${win} នាទី]\n• ព្រឹត្តិការណ៍៖ ${ev.code} — ${ev.titleKm}\n• ម៉ោងចេញផ្សាយ៖ ${ev.cambodiaTimeLabel}\n• Forecast: ${ev.forecast} | Previous: ${ev.previous}\n• អនុសាសន៍៖ សូមពិនិត្យបិទ Order ឬរំកិល Stop Loss មក Break-Even ដើម្បីការពារ Judas Swing!`;
         showToast(
@@ -2716,205 +2775,181 @@ export default function MarketDashboard() {
       {/* Offline Connectivity Indicator */}
       <OfflineIndicator lang={lang} />
 
-      {/* Top Navigation Bar — Distinct Royal Deep Teal-Sapphire Header with Gold Accent & Large Full-Text Brand Title */}
-      <header className="sticky top-0 z-30 border-b-2 border-amber-400/80 bg-gradient-to-r from-[#0D253F] via-[#12385B] to-[#0F3D3E] text-white shadow-md">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 sm:py-4 flex flex-wrap items-center justify-between gap-3 sm:gap-6">
-          {/* Zone 1: Large Brand Title Showing All Words Clearly Without Truncation */}
-          <a
-            href="#/forex"
-            onClick={(e) => {
-              e.preventDefault();
-              handleSelectPage('forex');
-            }}
-            className="text-xl sm:text-2xl md:text-3xl font-extrabold tracking-tight text-amber-300 hover:text-amber-200 transition-colors leading-snug"
-          >
-            {t(
-              'សំណាង បូរិន តាមដានទីផ្សារ',
-              'សំណាង បូរិន តាមដានទីផ្សារ (Samnang Borin)'
-            )}
-          </a>
-
-          {/* Zone 2: 4 Concise Single-Line Nav Links */}
-          <nav className="hidden lg:flex items-center gap-6 text-sm font-semibold">
-            {[
-              {id: 'forex', label: t('អត្រា', 'Rates')},
-              {id: 'gold', label: t('មាស', 'Gold')},
-              {id: 'fuel', label: t('ប្រេង', 'Fuel')},
-              {id: 'info', label: t('ផ្សេងៗ', 'More')},
-            ].map((item) => {
-              const active = state.activePage === item.id;
-              return (
-                <a
-                  key={item.id}
-                  href={`#/${item.id}`}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    handleSelectPage(item.id as MarketState['activePage']);
-                  }}
-                  className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
-                    active
-                      ? 'border-amber-400 text-amber-300 font-bold'
-                      : 'border-transparent text-slate-200 hover:text-white'
-                  }`}
-                >
-                  {item.label}
-                </a>
-              );
-            })}
-          </nav>
-
-          {/* Zone 3: Quick Mute Sound Button + Primary Independent Refresh Action */}
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                unlockAudioContext();
-                const nextSound = !state.soundEnabled;
-                updateState((prev) => ({...prev, soundEnabled: nextSound}));
-                if (nextSound) {
-                  playMarketRingtone('up');
-                }
-                showToast(
-                  nextSound
-                    ? 'បានបើកសម្លេងរោទ៍ជូនដំណឹង'
-                    : 'បានបិទសម្លេងរោទ៍ (ស្ងាត់ / មិនរំខាន)',
-                  'info'
-                );
+      {/* Frozen (Sticky) Top Header + Page Switcher Bar (អត្រា, មាស, ប្រេង, ផ្សេងៗ) */}
+      <header className="sticky top-0 z-40 border-b-2 border-amber-400/80 bg-gradient-to-r from-[#0D253F] via-[#12385B] to-[#0F3D3E] text-white shadow-md">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-3 pb-2.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-6">
+            {/* Zone 1: Large Brand Title Showing All Words Clearly Without Truncation */}
+            <a
+              href="#/forex"
+              onClick={(e) => {
+                e.preventDefault();
+                handleSelectPage('forex');
               }}
-              aria-label={
-                state.soundEnabled ? 'បិទសម្លេងរោទ៍' : 'បើកសម្លេងរោទ៍'
-              }
-              title={
-                state.soundEnabled
-                  ? 'ចុចដើម្បីបិទសម្លេងរោទ៍កុំឱ្យរំខាន'
-                  : 'ចុចដើម្បីបើកសម្លេងរោទ៍វិញ'
-              }
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                state.soundEnabled
-                  ? 'border-white/25 bg-white/10 hover:bg-white/20 text-white'
-                  : 'border-rose-400/70 bg-rose-500/25 hover:bg-rose-500/35 text-rose-100'
-              }`}
+              className="text-lg sm:text-2xl md:text-3xl font-extrabold tracking-tight text-amber-300 hover:text-amber-200 transition-colors leading-snug"
             >
-              {state.soundEnabled ? (
-                <Volume2 className="w-4 h-4 text-amber-300" />
-              ) : (
-                <VolumeX className="w-4 h-4 text-rose-300" />
+              {t(
+                'សំណាង បូរិន តាមដានទីផ្សារ',
+                'សំណាង បូរិន តាមដានទីផ្សារ (Samnang Borin)'
               )}
-              <span>
-                {state.soundEnabled
-                  ? t('បិទសម្លេង', 'Mute')
-                  : t('បានបិទសម្លេង', 'Muted')}
-              </span>
-            </button>
+            </a>
 
-            <button
-              type="button"
-              onClick={() => {
-                unlockAudioContext();
-                if (
-                  state.activePage === 'forex' ||
-                  state.activePage === 'gold' ||
-                  state.activePage === 'fuel'
-                ) {
-                  const resetSec =
-                    state.activePage === 'gold'
-                      ? 20
-                      : state.activePage === 'forex'
-                        ? 45
-                        : 60;
-                  countdownRef.current = {
-                    ...countdownRef.current,
-                    [state.activePage]: resetSec,
-                  };
-                  setAssetCountdown({...countdownRef.current});
-                  void fetchAssetData(state.activePage, {forceUpdate: true});
-                } else {
-                  countdownRef.current = {forex: 45, gold: 20, fuel: 60};
-                  setAssetCountdown({forex: 45, gold: 20, fuel: 60});
-                  fetchAllAssetsIndependently(undefined, true);
-                }
-              }}
-              disabled={
-                state.activePage === 'forex'
-                  ? refreshingAsset.forex
-                  : state.activePage === 'gold'
-                    ? refreshingAsset.gold
-                    : state.activePage === 'fuel'
-                      ? refreshingAsset.fuel
-                      : isRefreshing
-              }
-              className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs sm:text-sm font-extrabold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <RefreshCw
-                className={`w-4 h-4 ${
-                  (
-                    state.activePage === 'forex'
-                      ? refreshingAsset.forex
-                      : state.activePage === 'gold'
-                        ? refreshingAsset.gold
+            {/* Zone 2: Quick Mute Sound Button + Primary Independent Refresh Action */}
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  unlockAudioContext();
+                  const nextSound = !state.soundEnabled;
+                  updateState((prev) => ({...prev, soundEnabled: nextSound}));
+                  if (nextSound) {
+                    const speechAsset: MarketSpeechAsset =
+                      state.activePage === 'gold'
+                        ? 'gold'
                         : state.activePage === 'fuel'
-                          ? refreshingAsset.fuel
-                          : isRefreshing
-                  )
-                    ? 'animate-spin'
-                    : ''
+                          ? 'fuel'
+                          : 'forex';
+                    playMarketRingtone('up', speechAsset);
+                  } else {
+                    stopMarketSpeech();
+                  }
+                  showToast(
+                    nextSound
+                      ? 'បានបើកសម្លេងអានជូនដំណឹង (Speech-to-Speak)'
+                      : 'បានបិទសម្លេងជូនដំណឹង (ស្ងាត់ / មិនរំខាន)',
+                    'info'
+                  );
+                }}
+                aria-label={
+                  state.soundEnabled ? 'បិទសម្លេងរោទ៍' : 'បើកសម្លេងរោទ៍'
+                }
+                title={
+                  state.soundEnabled
+                    ? 'ចុចដើម្បីបិទសម្លេងកុំឱ្យរំខាន'
+                    : 'ចុចដើម្បីបើកសម្លេងអានវិញ'
+                }
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  state.soundEnabled
+                    ? 'border-white/25 bg-white/10 hover:bg-white/20 text-white'
+                    : 'border-rose-400/70 bg-rose-500/25 hover:bg-rose-500/35 text-rose-100'
                 }`}
-              />
-              <span>
-                {state.activePage === 'forex'
-                  ? t('ទាញអត្រាថ្មី', 'Refresh Rates')
-                  : state.activePage === 'gold'
-                    ? t('ទាញមាសថ្មី', 'Refresh Gold')
-                    : state.activePage === 'fuel'
-                      ? t('ទាញប្រេងថ្មី', 'Refresh Fuel')
-                      : t('ទាញទិន្នន័យថ្មី', 'Refresh All')}
-              </span>
-            </button>
-          </div>
-        </div>
-      </header>
+              >
+                {state.soundEnabled ? (
+                  <Volume2 className="w-4 h-4 text-amber-300" />
+                ) : (
+                  <VolumeX className="w-4 h-4 text-rose-300" />
+                )}
+                <span>
+                  {state.soundEnabled
+                    ? t('បិទសម្លេង', 'Mute')
+                    : t('បានបិទសម្លេង', 'Muted')}
+                </span>
+              </button>
 
-      {/* Large Color-Coded Page Navigation Bar & 3-Row Control Toolbar */}
-      <div className="bg-slate-100/90 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 space-y-3">
-          {/* Single Horizontal Row (Scroll Bar) Page Switcher: អត្រា, មាស, ប្រេង, ផ្សេងៗ */}
+              <button
+                type="button"
+                onClick={() => {
+                  unlockAudioContext();
+                  if (
+                    state.activePage === 'forex' ||
+                    state.activePage === 'gold' ||
+                    state.activePage === 'fuel'
+                  ) {
+                    const resetSec =
+                      state.activePage === 'gold'
+                        ? 20
+                        : state.activePage === 'forex'
+                          ? 45
+                          : 60;
+                    countdownRef.current = {
+                      ...countdownRef.current,
+                      [state.activePage]: resetSec,
+                    };
+                    setAssetCountdown({...countdownRef.current});
+                    void fetchAssetData(state.activePage, {forceUpdate: true});
+                  } else {
+                    countdownRef.current = {forex: 45, gold: 20, fuel: 60};
+                    setAssetCountdown({forex: 45, gold: 20, fuel: 60});
+                    fetchAllAssetsIndependently(undefined, true);
+                  }
+                }}
+                disabled={
+                  state.activePage === 'forex'
+                    ? refreshingAsset.forex
+                    : state.activePage === 'gold'
+                      ? refreshingAsset.gold
+                      : state.activePage === 'fuel'
+                        ? refreshingAsset.fuel
+                        : isRefreshing
+                }
+                className="inline-flex items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs sm:text-sm font-extrabold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${
+                    (
+                      state.activePage === 'forex'
+                        ? refreshingAsset.forex
+                        : state.activePage === 'gold'
+                          ? refreshingAsset.gold
+                          : state.activePage === 'fuel'
+                            ? refreshingAsset.fuel
+                            : isRefreshing
+                    )
+                      ? 'animate-spin'
+                      : ''
+                  }`}
+                />
+                <span>
+                  {state.activePage === 'forex'
+                    ? t('ទាញអត្រាថ្មី', 'Refresh Rates')
+                    : state.activePage === 'gold'
+                      ? t('ទាញមាសថ្មី', 'Refresh Gold')
+                      : state.activePage === 'fuel'
+                        ? t('ទាញប្រេងថ្មី', 'Refresh Fuel')
+                        : t('ទាញទិន្នន័យថ្មី', 'Refresh All')}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Frozen Horizontal Scroll Bar Page Switcher: អត្រា, មាស, ប្រេង, ផ្សេងៗ */}
           <div
             role="tablist"
             aria-label="របាប្ដូរទំព័រ"
-            className="flex flex-nowrap items-center gap-2 overflow-x-auto bg-white dark:bg-[#0F172A] p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm"
+            className="flex flex-nowrap items-center gap-1.5 sm:gap-2 overflow-x-auto bg-slate-950/55 backdrop-blur-md p-1 rounded-xl border border-white/15"
           >
             {[
               {
                 id: 'forex',
                 label: t('អត្រា', 'Rates'),
                 activeClass:
-                  'bg-indigo-600 text-white shadow-md shadow-indigo-600/25 border-indigo-500',
+                  'bg-indigo-600 text-white shadow-md shadow-indigo-600/30 border-indigo-400',
                 idleClass:
-                  'text-slate-700 dark:text-slate-200 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 border-transparent',
+                  'text-slate-100 hover:bg-white/10 border-transparent',
               },
               {
                 id: 'gold',
                 label: t('មាស', 'Gold'),
                 activeClass:
-                  'bg-amber-500 text-slate-950 font-extrabold shadow-md shadow-amber-500/25 border-amber-400',
+                  'bg-amber-400 text-slate-950 font-extrabold shadow-md shadow-amber-400/30 border-amber-300',
                 idleClass:
-                  'text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-amber-950/40 border-transparent',
+                  'text-slate-100 hover:bg-white/10 border-transparent',
               },
               {
                 id: 'fuel',
                 label: t('ប្រេង', 'Fuel'),
                 activeClass:
-                  'bg-teal-600 text-white shadow-md shadow-teal-600/25 border-teal-500',
+                  'bg-teal-500 text-slate-950 font-extrabold shadow-md shadow-teal-500/30 border-teal-300',
                 idleClass:
-                  'text-slate-700 dark:text-slate-200 hover:bg-teal-50 dark:hover:bg-teal-950/40 border-transparent',
+                  'text-slate-100 hover:bg-white/10 border-transparent',
               },
               {
                 id: 'info',
                 label: t('ផ្សេងៗ', 'More'),
                 activeClass:
-                  'bg-purple-600 text-white shadow-md shadow-purple-600/25 border-purple-500',
+                  'bg-purple-600 text-white shadow-md shadow-purple-600/30 border-purple-400',
                 idleClass:
-                  'text-slate-700 dark:text-slate-200 hover:bg-purple-50 dark:hover:bg-purple-950/40 border-transparent',
+                  'text-slate-100 hover:bg-white/10 border-transparent',
               },
             ].map((item) => {
               const active = state.activePage === item.id;
@@ -2927,7 +2962,7 @@ export default function MarketDashboard() {
                   onClick={() =>
                     handleSelectPage(item.id as MarketState['activePage'])
                   }
-                  className={`flex-1 min-w-[78px] shrink-0 px-4 py-2.5 sm:py-3 rounded-xl text-sm sm:text-base font-bold transition-all border cursor-pointer text-center whitespace-nowrap ${
+                  className={`flex-1 min-w-[78px] shrink-0 px-3.5 py-2 rounded-lg text-sm sm:text-base font-bold transition-all border cursor-pointer text-center whitespace-nowrap ${
                     active ? item.activeClass : item.idleClass
                   }`}
                 >
@@ -2936,7 +2971,12 @@ export default function MarketDashboard() {
               );
             })}
           </div>
+        </div>
+      </header>
 
+      {/* Scrollable Control Toolbar (Theme, Language, View Mode, Auto-Refresh, Speech Sound, Chart Controls) */}
+      <div className="bg-slate-100/90 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 space-y-2.5">
           {/* ROW 1: Single Horizontal Row for System Utilities & Timestamp (No multi-line wrapping) */}
           <div className="flex flex-nowrap items-center justify-between gap-1.5 overflow-x-auto py-0.5">
             <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
@@ -3020,40 +3060,60 @@ export default function MarketDashboard() {
                 </button>
               </div>
 
-              {/* Independent Auto-Refresh Toggle (Gold 20s / Forex 45s / Fuel 60s) */}
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !autoRefreshEnabled;
-                  setAutoRefreshEnabled(next);
-                  countdownRef.current = {forex: 45, gold: 20, fuel: 60};
-                  setAssetCountdown({forex: 45, gold: 20, fuel: 60});
-                  showToast(
-                    next
-                      ? 'បានបើកការទាញឯករាជ្យស្វ័យប្រវត្តិ (មាស 20វិ / អត្រា 45វិ / ប្រេង 60វិ)'
-                      : 'បានបិទ Auto-Refresh ស្វ័យប្រវត្តិ',
-                    'info'
-                  );
-                }}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 font-mono tabular-nums ${
-                  autoRefreshEnabled
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                    : 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <Timer className="w-3 h-3" />
-                <span>
-                  {autoRefreshEnabled
-                    ? state.activePage === 'gold'
-                      ? `Auto មាស: ${assetCountdown.gold}s`
+              {/* Independent Auto-Refresh Toggle (Auto-pauses when market is CLOSED) */}
+              {(() => {
+                const activeMarketOpen =
+                  nowMs === 0
+                    ? true
+                    : state.activePage === 'gold'
+                      ? isAssetMarketOpen('gold', nowMs)
                       : state.activePage === 'fuel'
-                        ? `Auto ប្រេង: ${assetCountdown.fuel}s`
-                        : `Auto អត្រា: ${assetCountdown.forex}s`
-                    : 'Auto: បិទ'}
-                </span>
-              </button>
+                        ? isAssetMarketOpen('fuel', nowMs)
+                        : state.activePage === 'forex'
+                          ? isAssetMarketOpen('forex', nowMs)
+                          : isAssetMarketOpen('forex', nowMs) ||
+                            isAssetMarketOpen('gold', nowMs) ||
+                            isAssetMarketOpen('fuel', nowMs);
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !autoRefreshEnabled;
+                      setAutoRefreshEnabled(next);
+                      countdownRef.current = {forex: 45, gold: 20, fuel: 60};
+                      setAssetCountdown({forex: 45, gold: 20, fuel: 60});
+                      showToast(
+                        next
+                          ? 'បានបើកការទាញស្វ័យប្រវត្តិ (ផ្អាកដោយស្វ័យប្រវត្តិពេលផ្សារបិទ)'
+                          : 'បានបិទ Auto-Refresh ស្វ័យប្រវត្តិ',
+                        'info'
+                      );
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 font-mono tabular-nums ${
+                      !autoRefreshEnabled
+                        ? 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                        : activeMarketOpen
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                          : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    <Timer className="w-3 h-3" />
+                    <span>
+                      {!autoRefreshEnabled
+                        ? 'Auto: បិទ'
+                        : !activeMarketOpen
+                          ? t('Auto: ផ្អាក (ផ្សារបិទ)', 'Auto: Paused (Closed)')
+                          : state.activePage === 'gold'
+                            ? `Auto មាស: ${assetCountdown.gold}s`
+                            : state.activePage === 'fuel'
+                              ? `Auto ប្រេង: ${assetCountdown.fuel}s`
+                              : `Auto អត្រា: ${assetCountdown.forex}s`}
+                    </span>
+                  </button>
+                );
+              })()}
 
-              {/* Ringtone Sound Alert Toggle */}
+              {/* Speech-to-Speak Sound Alert Toggle */}
               <button
                 type="button"
                 onClick={() => {
@@ -3061,12 +3121,20 @@ export default function MarketDashboard() {
                   const nextSound = !state.soundEnabled;
                   updateState((prev) => ({...prev, soundEnabled: nextSound}));
                   if (nextSound) {
-                    playMarketRingtone('up');
+                    const speechAsset: MarketSpeechAsset =
+                      state.activePage === 'gold'
+                        ? 'gold'
+                        : state.activePage === 'fuel'
+                          ? 'fuel'
+                          : 'forex';
+                    playMarketRingtone('up', speechAsset);
+                  } else {
+                    stopMarketSpeech();
                   }
                   showToast(
                     nextSound
-                      ? 'បានបើកសម្លេងរោទ៍ជូនដំណឹងពេលតម្លៃប្រែប្រួល'
-                      : 'បានបិទសម្លេងរោទ៍ជូនដំណឹង',
+                      ? 'បានបើកសម្លេងអានជូនដំណឹង (Speech-to-Speak)'
+                      : 'បានបិទសម្លេងអានជូនដំណឹង',
                     'info'
                   );
                 }}
@@ -3083,26 +3151,35 @@ export default function MarketDashboard() {
                 )}
                 <span>
                   {state.soundEnabled
-                    ? t('សម្លេងរោទ៍: បើក', 'Sound: ON')
-                    : t('សម្លេងរោទ៍: បិទ', 'Sound: OFF')}
+                    ? t('សម្លេងអាន: បើក', 'Voice: ON')
+                    : t('សម្លេងអាន: បិទ', 'Voice: OFF')}
                 </span>
               </button>
 
-              {/* Test Ringtone Button */}
+              {/* Test Speech-to-Speak Alert Button */}
               <button
                 type="button"
                 onClick={() => {
                   unlockAudioContext();
-                  playMarketRingtone('alert');
-                  showToast(
-                    '🔔 សាកល្បងសម្លេងរោទ៍ជូនដំណឹងរួចរាល់',
-                    'success'
-                  );
+                  const speechAsset: MarketSpeechAsset =
+                    state.activePage === 'gold'
+                      ? 'gold'
+                      : state.activePage === 'fuel'
+                        ? 'fuel'
+                        : 'forex';
+                  const phrase =
+                    speechAsset === 'gold'
+                      ? 'gold price'
+                      : speechAsset === 'fuel'
+                        ? 'oil price'
+                        : 'exchange rate';
+                  playMarketRingtone('alert', speechAsset);
+                  showToast(`🔊 កំពុងអាន៖ "${phrase}"`, 'success');
                 }}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 text-slate-700 dark:text-slate-200"
               >
                 <BellRing className="w-3 h-3 text-amber-500" />
-                <span>{t('សាកសម្លេង', 'Test Ring')}</span>
+                <span>{t('សាកសម្លេង', 'Test Voice')}</span>
               </button>
 
               {/* Account Role Badge */}
