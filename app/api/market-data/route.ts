@@ -45,7 +45,7 @@ function formatTimeLabel(unixSec: number, tf: string): string {
       d.getMonth() + 1
     ).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:00`;
   }
-  if (tf === '1M') {
+  if (tf === '1M' || tf === '1y') {
     return `${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
   }
   return `${String(d.getDate()).padStart(2, '0')}/${String(
@@ -182,7 +182,7 @@ function parseAcledaHtml(html: string): {
 export async function GET(req: NextRequest) {
   const {searchParams} = new URL(req.url);
   const rawTf = searchParams.get('tf') || '1d';
-  const tf = ['1h', '4h', '1d', '1w', '1M'].includes(rawTf) ? rawTf : '1d';
+  const tf = ['1h', '4h', '1d', '1w', '1M', '1y'].includes(rawTf) ? rawTf : '1d';
 
   const rawScope = searchParams.get('scope') || 'all';
   const scope: 'all' | 'forex' | 'gold' | 'fuel' =
@@ -200,7 +200,7 @@ export async function GET(req: NextRequest) {
       ? '60m'
       : tf === '4h'
         ? '60m'
-        : tf === '1w'
+        : tf === '1w' || tf === '1y'
           ? '1wk'
           : tf === '1M'
             ? '1mo'
@@ -212,12 +212,15 @@ export async function GET(req: NextRequest) {
         ? '10d'
         : tf === '1w'
           ? '6mo'
-          : tf === '1M'
-            ? '2y'
-            : '1mo';
+          : tf === '1y'
+            ? '1y'
+            : tf === '1M'
+              ? '2y'
+              : '1mo';
 
-  // 1 & 2. Independent FOREX + ACLEDA section
+  // 1 & 2. Independent FOREX + ACLEDA + NBC + DXY + US10Y section
   let interRate: number | null = null;
+  let fxChangePct: number | null = null;
   let rateLabels: string[] = [];
   let interSeries: number[] = [];
   let interOhlc: OHLCPoint[] = [];
@@ -225,27 +228,56 @@ export async function GET(req: NextRequest) {
   let acledaSell: number | null = null;
   let acledaAsOf: string | null = null;
   let acledaSeries: number[] = [];
+  let nbcRate: number | null = null;
+  let fxRates: {
+    THB: number | null;
+    VND: number | null;
+    EUR: number | null;
+    CNY: number | null;
+  } = {THB: null, VND: null, EUR: null, CNY: null};
+  let dxyPrice: number | null = null;
+  let dxyChangePct: number | null = null;
+  let dxyLabels: string[] = [];
+  let dxySeries: number[] = [];
+  let us10yYield: number | null = null;
+  let us10yChangePct: number | null = null;
 
   if (wantForex) {
     const t0Forex = Date.now();
     const t0Acleda = Date.now();
 
-    const [erResp, yfFxResp, acResp] = await Promise.allSettled([
-      fetchWithTimeout('https://open.er-api.com/v6/latest/USD'),
-      fetchWithTimeout(
-        `https://query1.finance.yahoo.com/v8/finance/chart/KHR=X?interval=${yfInterval}&range=${yfRange}`
-      ),
-      fetchWithTimeout(
-        'https://www.acledabank.com.kh/kh/eng/ps_cmforeignexchange',
-        {},
-        6000
-      ),
-    ]);
+    const [erResp, yfFxResp, acResp, dxyResp, tnxResp, nbcResp] =
+      await Promise.allSettled([
+        fetchWithTimeout('https://open.er-api.com/v6/latest/USD'),
+        fetchWithTimeout(
+          `https://query1.finance.yahoo.com/v8/finance/chart/KHR=X?interval=${yfInterval}&range=${yfRange}`
+        ),
+        fetchWithTimeout(
+          'https://www.acledabank.com.kh/kh/eng/ps_cmforeignexchange',
+          {},
+          6000
+        ),
+        fetchWithTimeout(
+          `https://query1.finance.yahoo.com/v8/finance/chart/DX-Y.NYB?interval=${yfInterval}&range=${yfRange}`,
+          {},
+          5500
+        ),
+        fetchWithTimeout(
+          'https://query1.finance.yahoo.com/v8/finance/chart/%5ETNX?interval=1d&range=5d',
+          {},
+          5000
+        ),
+        fetchWithTimeout(
+          'https://www.nbc.gov.kh/english/economic_research/exchange_rate.php',
+          {},
+          5000
+        ),
+      ]);
 
     try {
       if (yfFxResp.status === 'fulfilled' && yfFxResp.value.ok) {
         const yfJson = await yfFxResp.value.json();
-        const parsed = parseYahooChart(yfJson, tf, 3500, 20);
+        const parsed = parseYahooChart(yfJson, tf, 3500, tf === '1y' ? 36 : 20);
         if (parsed.regularMarketPrice) {
           interRate = parsed.regularMarketPrice;
         }
@@ -258,8 +290,15 @@ export async function GET(req: NextRequest) {
 
       if (erResp.status === 'fulfilled' && erResp.value.ok) {
         const erJson = await erResp.value.json();
-        if (erJson?.rates?.KHR && Number(erJson.rates.KHR) > 3500) {
-          interRate = Number(Number(erJson.rates.KHR).toFixed(2));
+        const r = erJson?.rates || {};
+        fxRates = {
+          THB: typeof r.THB === 'number' ? Number(r.THB.toFixed(3)) : null,
+          VND: typeof r.VND === 'number' ? Number(r.VND.toFixed(0)) : null,
+          EUR: typeof r.EUR === 'number' ? Number(r.EUR.toFixed(4)) : null,
+          CNY: typeof r.CNY === 'number' ? Number(r.CNY.toFixed(4)) : null,
+        };
+        if (r.KHR && Number(r.KHR) > 3500) {
+          interRate = Number(Number(r.KHR).toFixed(2));
           if (interOhlc.length > 0) {
             const last = {...interOhlc[interOhlc.length - 1], close: interRate};
             if (interRate > last.high) last.high = interRate;
@@ -269,17 +308,94 @@ export async function GET(req: NextRequest) {
           }
         }
       }
+
+      if (interSeries.length >= 2) {
+        const first = interSeries[0];
+        const last = interSeries[interSeries.length - 1];
+        if (first > 0) {
+          fxChangePct = Number((((last - first) / first) * 100).toFixed(2));
+        }
+      }
     } catch {
       // leave null if failed
     }
 
+    try {
+      if (dxyResp.status === 'fulfilled' && dxyResp.value.ok) {
+        const dxyJson = await dxyResp.value.json();
+        const parsedDxy = parseYahooChart(
+          dxyJson,
+          tf,
+          70,
+          tf === '1y' ? 36 : 22
+        );
+        if (parsedDxy.regularMarketPrice) {
+          dxyPrice = parsedDxy.regularMarketPrice;
+        } else if (parsedDxy.closes.length > 0) {
+          dxyPrice = parsedDxy.closes[parsedDxy.closes.length - 1];
+        }
+        if (parsedDxy.closes.length > 0) {
+          dxyLabels = parsedDxy.labels;
+          dxySeries = parsedDxy.closes;
+          const prevClose =
+            parsedDxy.closes.length >= 2
+              ? parsedDxy.closes[parsedDxy.closes.length - 2]
+              : parsedDxy.closes[0];
+          if (prevClose > 0 && dxyPrice !== null) {
+            dxyChangePct = Number(
+              (((dxyPrice - prevClose) / prevClose) * 100).toFixed(2)
+            );
+          }
+        }
+      }
+    } catch {
+      // leave null if failed
+    }
+
+    try {
+      if (tnxResp.status === 'fulfilled' && tnxResp.value.ok) {
+        const tnxJson = await tnxResp.value.json();
+        const meta = tnxJson?.chart?.result?.[0]?.meta;
+        const p = meta?.regularMarketPrice;
+        const prev = meta?.chartPreviousClose;
+        if (typeof p === 'number' && p > 0) {
+          us10yYield = Number(p.toFixed(2));
+          if (typeof prev === 'number' && prev > 0) {
+            us10yChangePct = Number((((p - prev) / prev) * 100).toFixed(2));
+          }
+        }
+      }
+    } catch {
+      // leave null if failed
+    }
+
+    try {
+      if (nbcResp.status === 'fulfilled' && nbcResp.value.ok) {
+        const nbcHtml = await nbcResp.value.text();
+        const m =
+          nbcHtml.match(/Official\s+Exchange\s+Rate[^0-9]*([0-9,]{4,6})/i) ||
+          nbcHtml.match(/1\s*USD\s*=\s*([0-9,]{4,6})\s*KHR/i);
+        if (m) {
+          const val = Number(m[1].replace(/,/g, ''));
+          if (val >= 3500 && val <= 5000) {
+            nbcRate = Math.round(val);
+          }
+        }
+      }
+    } catch {
+      // fallback below
+    }
+    if (nbcRate === null && interRate !== null) {
+      nbcRate = Math.round(interRate);
+    }
+
     diagnostics.forex = {
-      source: 'Yahoo Finance (KHR=X) & ExchangeRate-API',
+      source: 'Yahoo Finance (KHR=X, DXY, US10Y) & ExchangeRate-API',
       status: interRate !== null ? 'LIVE' : 'NO_DATA',
       latencyMs: Date.now() - t0Forex,
       detail:
         interRate !== null
-          ? `1 USD = ${interRate.toFixed(2)} KHR (${interOhlc.length} ទៀន OHLC)`
+          ? `1 USD = ${interRate.toFixed(2)} KHR · DXY ${dxyPrice !== null ? dxyPrice.toFixed(2) : '--'} (${interOhlc.length} ទៀន OHLC)`
           : 'មិនអាចទាញទិន្នន័យបាន',
     };
 
@@ -300,12 +416,12 @@ export async function GET(req: NextRequest) {
     }
 
     diagnostics.acleda = {
-      source: 'ACLEDA Bank Cambodia (ps_cmforeignexchange)',
+      source: 'ACLEDA Bank Cambodia & NBC Official Rate',
       status: acledaBuy !== null && acledaSell !== null ? 'LIVE' : 'NO_DATA',
       latencyMs: Date.now() - t0Acleda,
       detail:
         acledaBuy !== null && acledaSell !== null
-          ? `ទិញ ${acledaBuy.toLocaleString()} ៛ / លក់ ${acledaSell.toLocaleString()} ៛${acledaAsOf ? ` (${acledaAsOf})` : ''}`
+          ? `ទិញ ${acledaBuy.toLocaleString()} ៛ / លក់ ${acledaSell.toLocaleString()} ៛${nbcRate ? ` · NBC ${nbcRate.toLocaleString()} ៛` : ''}`
           : 'មិនអាចទាញទិន្នន័យពី ACLEDA បាន',
     };
   }
@@ -326,6 +442,7 @@ export async function GET(req: NextRequest) {
         '1d': ['1d', 22],
         '1w': ['1w', 22],
         '1M': ['1M', 16],
+        '1y': ['1w', 52],
       };
       const [bInt, bLim] = tfMap[tf] || ['1d', 22];
 
@@ -419,6 +536,7 @@ export async function GET(req: NextRequest) {
   let brentOhlc: OHLCPoint[] = [];
   let fuelLabels: string[] = [];
   let khGasoline: number | null = null;
+  let khGasolineSuper: number | null = null;
   let khDiesel: number | null = null;
   let khFuelAsOf: string | null = null;
 
@@ -517,6 +635,8 @@ export async function GET(req: NextRequest) {
         const parsedGas = parseGlobalPetrolPricesKhr(gasHtml);
         if (parsedGas.priceKhr !== null) {
           khGasoline = parsedGas.priceKhr;
+          // Standard Cambodia EA95 Super spread above EA92 Regular (~550 KHR/L)
+          khGasolineSuper = khGasoline + 550;
         }
         if (parsedGas.updatedDate) {
           khFuelAsOf = parsedGas.updatedDate;
@@ -569,6 +689,15 @@ export async function GET(req: NextRequest) {
   if (wantForex) {
     Object.assign(payload, {
       interRate,
+      fxChangePct,
+      fxRates,
+      nbcRate,
+      dxyPrice,
+      dxyChangePct,
+      dxyLabels,
+      dxySeries,
+      us10yYield,
+      us10yChangePct,
       rateLabels,
       interSeries,
       interOhlc,
@@ -596,6 +725,7 @@ export async function GET(req: NextRequest) {
       brentOhlc,
       fuelLabels,
       khGasoline,
+      khGasolineSuper,
       khDiesel,
       khFuelAsOf,
     });

@@ -56,8 +56,17 @@ import MarketChart, {
   ShadedZone,
 } from '@/components/MarketChart';
 import {
+  AiRiskBanner,
+  ForexDxyMultiConverterSection,
+  FuelCambodiaAndAiForecastSection,
+  RiskAndNewsCenterPanel,
+} from '@/components/UnifiedCenterPanels';
+import AiForecastStudio from '@/components/AiForecastStudio';
+import IctFvgAutoSignalPanel from '@/components/IctFvgAutoSignalPanel';
+import {
   MarketState,
   DEFAULT_MARKET_STATE,
+  EconomicCalendarEvent,
   FeedDiag,
   calcEMA,
   calcRSI,
@@ -68,8 +77,12 @@ import {
   detectFVG,
   detectOrderBlock,
   detectDealingRangeAndMSS,
+  detectPDHPDLAndEqualLevels,
   detectKillzone,
   forecastSeries,
+  generateIctFvgSignal,
+  isCambodiaHolidayOrWeekend,
+  getCambodiaEconomicCalendar,
   OHLCPoint,
 } from '@/lib/indicators';
 
@@ -625,9 +638,11 @@ export default function MarketDashboard() {
     fuel: 60,
   });
   const triggeredAlertsRef = useRef<Set<string>>(new Set());
+  const preNewsSentRef = useRef<Set<string>>(new Set());
   const isRefreshing =
     refreshingAsset.forex || refreshingAsset.gold || refreshingAsset.fuel;
   const [activeInfoTab, setActiveInfoTab] = useState<
+    | 'ai_risk'
     | 'converter'
     | 'alerts'
     | 'portfolio'
@@ -636,7 +651,14 @@ export default function MarketDashboard() {
     | 'diagnostics'
     | 'access'
     | 'history'
-  >('converter');
+  >('ai_risk');
+  const [calendarEvents, setCalendarEvents] = useState<EconomicCalendarEvent[]>(
+    () => getCambodiaEconomicCalendar(Date.now())
+  );
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiHorizon, setAiHorizon] = useState<'24H' | '7D' | '30D'>('7D');
+  const [showSignalLevelsOnChart, setShowSignalLevelsOnChart] = useState(true);
   const [riskCapitalUsd, setRiskCapitalUsd] = useState<string>('1000');
   const [isSyncingFirestore, setIsSyncingFirestore] = useState(false);
   const [latestFirestoreFeed, setLatestFirestoreFeed] =
@@ -696,7 +718,12 @@ export default function MarketDashboard() {
 
   // Alert form inputs
   const [alertAsset, setAlertAsset] = useState<
-    'GOLD' | 'ACLEDA_SELL' | 'INTER_USD' | 'KH_GASOLINE'
+    | 'GOLD'
+    | 'GOLD_TAEL'
+    | 'ACLEDA_SELL'
+    | 'INTER_USD'
+    | 'KH_GASOLINE'
+    | 'BRENT_OIL'
   >('GOLD');
   const [alertCond, setAlertCond] = useState<'ABOVE' | 'BELOW'>('ABOVE');
   const [alertTarget, setAlertTarget] = useState<string>('');
@@ -895,18 +922,34 @@ export default function MarketDashboard() {
         const belongsToAsset =
           (asset === 'forex' &&
             (a.asset === 'ACLEDA_SELL' || a.asset === 'INTER_USD')) ||
-          (asset === 'gold' && a.asset === 'GOLD') ||
-          (asset === 'fuel' && a.asset === 'KH_GASOLINE');
+          (asset === 'gold' &&
+            (a.asset === 'GOLD' || a.asset === 'GOLD_TAEL')) ||
+          (asset === 'fuel' &&
+            (a.asset === 'KH_GASOLINE' || a.asset === 'BRENT_OIL'));
         if (!belongsToAsset) continue;
+
+        const computedTael =
+          currentState.goldOz !== null
+            ? Number(
+                (
+                  currentState.goldOz * 1.20565 +
+                  (currentState.khGoldPremiumPerTael || 0)
+                ).toFixed(2)
+              )
+            : null;
 
         const val =
           a.asset === 'GOLD'
             ? currentState.goldOz
-            : a.asset === 'ACLEDA_SELL'
-              ? currentState.acledaSell
-              : a.asset === 'INTER_USD'
-                ? currentState.interRate
-                : currentState.khGasoline;
+            : a.asset === 'GOLD_TAEL'
+              ? computedTael
+              : a.asset === 'ACLEDA_SELL'
+                ? currentState.acledaSell
+                : a.asset === 'INTER_USD'
+                  ? currentState.interRate
+                  : a.asset === 'BRENT_OIL'
+                    ? currentState.brentOil
+                    : currentState.khGasoline;
         if (val === null) continue;
 
         const triggered =
@@ -920,9 +963,11 @@ export default function MarketDashboard() {
             }
             const labelMap: Record<string, string> = {
               GOLD: 'មាស XAU/USD',
+              GOLD_TAEL: 'មាសតម្លឹងក្នុងស្រុក ($/តម្លឹង)',
               ACLEDA_SELL: 'ACLEDA លក់',
               INTER_USD: 'Forex USD/KHR',
               KH_GASOLINE: 'សាំងកម្ពុជា',
+              BRENT_OIL: 'ប្រេងឆៅ Brent ($/bbl)',
             };
             const alertText = `🚨 [ជូនដំណឹងអាសន្នតម្លៃទីផ្សារ]\n• ទ្រព្យ៖ ${labelMap[a.asset] || a.asset}\n• តម្លៃបច្ចុប្បន្ន៖ ${val.toLocaleString()}\n• លក្ខខណ្ឌដាស់តឿន៖ ${a.cond === 'ABOVE' ? '≥' : '≤'} ${a.target.toLocaleString()}\n• កាលបរិច្ឆេទ៖ ${dateTimeStr}`;
             showToast(
@@ -950,7 +995,7 @@ export default function MarketDashboard() {
     async (
       asset: 'forex' | 'gold' | 'fuel',
       options?: {
-        tfOverride?: '1h' | '4h' | '1d' | '1w' | '1M';
+        tfOverride?: MarketState['timeframe'];
         forceUpdate?: boolean;
         silent?: boolean;
       }
@@ -1067,6 +1112,59 @@ export default function MarketDashboard() {
                     typeof data.acledaAsOf === 'string'
                       ? data.acledaAsOf
                       : prev.acledaAsOf,
+                  nbcRate:
+                    typeof data.nbcRate === 'number'
+                      ? data.nbcRate
+                      : prev.nbcRate,
+                  fxChangePct:
+                    typeof data.fxChangePct === 'number'
+                      ? data.fxChangePct
+                      : prev.fxChangePct,
+                  fxRates:
+                    data.fxRates && typeof data.fxRates === 'object'
+                      ? {
+                          THB:
+                            typeof data.fxRates.THB === 'number'
+                              ? data.fxRates.THB
+                              : prev.fxRates.THB,
+                          VND:
+                            typeof data.fxRates.VND === 'number'
+                              ? data.fxRates.VND
+                              : prev.fxRates.VND,
+                          EUR:
+                            typeof data.fxRates.EUR === 'number'
+                              ? data.fxRates.EUR
+                              : prev.fxRates.EUR,
+                          CNY:
+                            typeof data.fxRates.CNY === 'number'
+                              ? data.fxRates.CNY
+                              : prev.fxRates.CNY,
+                        }
+                      : prev.fxRates,
+                  dxyPrice:
+                    typeof data.dxyPrice === 'number'
+                      ? data.dxyPrice
+                      : prev.dxyPrice,
+                  dxyChangePct:
+                    typeof data.dxyChangePct === 'number'
+                      ? data.dxyChangePct
+                      : prev.dxyChangePct,
+                  dxyLabels:
+                    Array.isArray(data.dxyLabels) && data.dxyLabels.length > 0
+                      ? data.dxyLabels
+                      : prev.dxyLabels,
+                  dxySeries:
+                    Array.isArray(data.dxySeries) && data.dxySeries.length > 0
+                      ? data.dxySeries
+                      : prev.dxySeries,
+                  us10yYield:
+                    typeof data.us10yYield === 'number'
+                      ? data.us10yYield
+                      : prev.us10yYield,
+                  us10yChangePct:
+                    typeof data.us10yChangePct === 'number'
+                      ? data.us10yChangePct
+                      : prev.us10yChangePct,
                   rateLabels:
                     Array.isArray(data.rateLabels) && data.rateLabels.length > 0
                       ? data.rateLabels
@@ -1299,6 +1397,10 @@ export default function MarketDashboard() {
                     typeof data.khGasoline === 'number'
                       ? data.khGasoline
                       : prev.khGasoline,
+                  khGasolineSuper:
+                    typeof data.khGasolineSuper === 'number'
+                      ? data.khGasolineSuper
+                      : prev.khGasolineSuper,
                   khDiesel:
                     typeof data.khDiesel === 'number'
                       ? data.khDiesel
@@ -1362,7 +1464,7 @@ export default function MarketDashboard() {
 
   // Trigger all 3 assets in parallel, each strictly independent (no cross-blocking)
   const fetchAllAssetsIndependently = useCallback(
-    (tfOverride?: '1h' | '4h' | '1d' | '1w' | '1M', forceUpdate = true) => {
+    (tfOverride?: MarketState['timeframe'], forceUpdate = true) => {
       void fetchAssetData('forex', {tfOverride, forceUpdate, silent: true});
       void fetchAssetData('gold', {tfOverride, forceUpdate, silent: true});
       void fetchAssetData('fuel', {tfOverride, forceUpdate, silent: true});
@@ -1462,6 +1564,160 @@ export default function MarketDashboard() {
     }, 1000);
     return () => clearInterval(timer);
   }, [autoRefreshEnabled, fetchAssetData]);
+
+  // Pre-News Telegram Bot Watcher (30m & 15m before Red USD releases; auto-skips weekends & Cambodia holidays)
+  useEffect(() => {
+    const checkPreNews = () => {
+      const now = Date.now();
+      const freshSchedule = getCambodiaEconomicCalendar(now);
+      setCalendarEvents((prev) =>
+        freshSchedule.map((ev) => {
+          const existing = prev.find((p) => p.id === ev.id);
+          return existing
+            ? {...ev, actual: existing.actual, forecast: existing.forecast}
+            : ev;
+        })
+      );
+
+      const curr = stateRef.current;
+      if (!curr.preNewsTelegramEnabled) return;
+      const holiday = isCambodiaHolidayOrWeekend(now);
+      if (holiday.skip) return;
+
+      const dayKey = new Date(now + 7 * 3600 * 1000).toISOString().slice(0, 10);
+      for (const ev of freshSchedule) {
+        const mins = ev.minutesUntil;
+        if (typeof mins !== 'number') continue;
+        const win =
+          mins <= 30 && mins >= 28 ? 30 : mins <= 15 && mins >= 13 ? 15 : null;
+        if (!win) continue;
+
+        const dedupKey = `${dayKey}_${ev.id}_${win}`;
+        if (preNewsSentRef.current.has(dedupKey)) continue;
+        preNewsSentRef.current.add(dedupKey);
+
+        if (curr.soundEnabled) {
+          playMarketRingtone('alert');
+        }
+        const msg = `⚠️ [ព្រមានមុនព័ត៌មានក្រហម USD — នៅសល់ ${win} នាទី]\n• ព្រឹត្តិការណ៍៖ ${ev.code} — ${ev.titleKm}\n• ម៉ោងចេញផ្សាយ៖ ${ev.cambodiaTimeLabel}\n• Forecast: ${ev.forecast} | Previous: ${ev.previous}\n• អនុសាសន៍៖ សូមពិនិត្យបិទ Order ឬរំកិល Stop Loss មក Break-Even ដើម្បីការពារ Judas Swing!`;
+        showToast(
+          `⚠️ ព្រមានមុនព័ត៌មាន ${ev.code} (នៅសល់ ${win} នាទី) — រំកិល SL មក Break-Even`,
+          'warn'
+        );
+        void dispatchAutoTelegram(msg, `prenews_${ev.id}_${win}`);
+      }
+    };
+
+    checkPreNews();
+    const interval = setInterval(checkPreNews, 60000);
+    return () => clearInterval(interval);
+  }, [dispatchAutoTelegram, showToast]);
+
+  // Gemini AI Market Sentiment, Multi-Horizon Forecast (24H/7D/30D), Risk Score (1-10) & Custom Q&A
+  const handleRunAiAnalysis = useCallback(
+    async (options?: {
+      horizon?: '24H' | '7D' | '30D';
+      customQuestion?: string;
+    }) => {
+      const targetHorizon = options?.horizon ?? aiHorizon;
+      if (options?.horizon && options.horizon !== aiHorizon) {
+        setAiHorizon(options.horizon);
+      }
+      setAiLoading(true);
+      setAiError(null);
+      try {
+        const curr = stateRef.current;
+        const effUsd = curr.acledaSell ?? curr.interRate ?? curr.nbcRate;
+        const computedTaelUsd =
+          curr.goldOz !== null
+            ? Number(
+                (
+                  curr.goldOz * 1.20565 +
+                  (curr.khGoldPremiumPerTael || 0)
+                ).toFixed(2)
+              )
+            : null;
+        const computedTaelKhr =
+          computedTaelUsd !== null && effUsd !== null
+            ? Math.round(computedTaelUsd * effUsd)
+            : null;
+
+        const tail = (arr: number[]) =>
+          arr
+            .slice(-6)
+            .map((v) => Number(v.toFixed(2)))
+            .join(', ');
+        const recentSeriesSummary = [
+          curr.goldSeries.length > 0 ? `XAU/USD(${curr.timeframe}): [${tail(curr.goldSeries)}]` : '',
+          curr.interSeries.length > 0 ? `USD/KHR(${curr.timeframe}): [${tail(curr.interSeries)}]` : '',
+          curr.brentSeries.length > 0 ? `Brent(${curr.timeframe}): [${tail(curr.brentSeries)}]` : '',
+        ]
+          .filter(Boolean)
+          .join(' | ');
+
+        const resp = await fetch('/api/ai-market-analysis', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            horizon: targetHorizon,
+            focusAsset: curr.activePage.toUpperCase(),
+            customQuestion: options?.customQuestion?.trim() || '',
+            recentSeriesSummary,
+            goldOz: curr.goldOz,
+            taelUsd: computedTaelUsd,
+            taelKhr: computedTaelKhr,
+            acledaBuy: curr.acledaBuy,
+            acledaSell: curr.acledaSell,
+            nbcRate: curr.nbcRate,
+            interRate: curr.interRate,
+            dxyPrice: curr.dxyPrice,
+            dxyChangePct: curr.dxyChangePct,
+            us10yYield: curr.us10yYield,
+            brentOil: curr.brentOil,
+            wtiOil: curr.wtiOil,
+            khGasoline: curr.khGasoline,
+            khDiesel: curr.khDiesel,
+            ictSummary: `Timeframe=${curr.timeframe}, ICT=${curr.ictEnabled ? 'ON' : 'OFF'}`,
+            economicEvents: calendarEvents.map((ev) => ({
+              code: ev.code,
+              titleKm: ev.titleKm,
+              cambodiaTimeLabel: ev.cambodiaTimeLabel,
+              actual: ev.actual,
+              forecast: ev.forecast,
+              previous: ev.previous,
+              minutesUntil: ev.minutesUntil,
+            })),
+            headlines: curr.newsItems.slice(0, 8).map((n) => n.title),
+          }),
+        });
+        const json = await resp.json();
+        if (!resp.ok || !json?.ok || !json?.analysis) {
+          const errMsg =
+            json?.error || 'មិនអាចភ្ជាប់ Gemini AI ដើម្បីវិភាគទីផ្សារបានទេ។';
+          setAiError(errMsg);
+          showToast(errMsg, 'warn');
+          return;
+        }
+
+        updateState((prev) => ({
+          ...prev,
+          aiRiskAnalysis: json.analysis,
+        }));
+        showToast(
+          `✨ Gemini AI (${targetHorizon}) ព្យាករណ៍រួចរាល់ · ហានិភ័យរួម ${json.analysis.overallRiskScore}/10`,
+          'success'
+        );
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'មានបញ្ហាបណ្ដាញជាមួយ Gemini AI';
+        setAiError(msg);
+        showToast(msg, 'warn');
+      } finally {
+        setAiLoading(false);
+      }
+    },
+    [aiHorizon, calendarEvents, showToast, updateState]
+  );
 
   // Keep default bot command output synchronized
   const executeBotCommand = useCallback(
@@ -1875,12 +2131,9 @@ export default function MarketDashboard() {
     ? entryPrice + riskDist * 3
     : entryPrice - riskDist * 3;
 
-  // Build Gold Chart Extra Lines, Horizontal ICT Levels & Shaded FVG/OB Zones
+  // Build Gold Chart Extra Lines (BB in Line mode; EMA 9/21/50 + RSI 14 handled natively in MarketChart)
   const goldBb = calcBollingerSeries(state.goldSeries, 5, 2);
-  const goldExtraLines: ChartLineSeries[] = [
-    {label: 'EMA 5', data: goldEma5, color: '#10b981', dashed: true},
-    {label: 'EMA 20', data: goldEma20, color: '#8b5cf6', dashed: true},
-  ];
+  const goldExtraLines: ChartLineSeries[] = [];
   if (state.chartType === 'line') {
     goldExtraLines.push(
       {
@@ -1898,11 +2151,67 @@ export default function MarketDashboard() {
     );
   }
 
+  // Automated ICT + FVG Buy/Sell Trade Signal Engines for Gold (XAU/USD) and Forex (USD/KHR)
+  const goldIctSignal = generateIctFvgSignal({
+    assetKey: 'GOLD',
+    assetTitleKm: 'មាសអន្តរជាតិ (XAU/USD)',
+    unitLabel: '$/oz',
+    prices: state.goldSeries,
+    ohlc: state.goldOhlc,
+    decimals: 2,
+    timeframe: state.timeframe,
+  });
+  const forexIctSignal = generateIctFvgSignal({
+    assetKey: 'FOREX',
+    assetTitleKm: 'អត្រាប្តូរប្រាក់ (USD/KHR)',
+    unitLabel: 'KHR',
+    prices: state.interSeries,
+    ohlc: state.interOhlc,
+    decimals: 2,
+    timeframe: state.timeframe,
+  });
+
+  // Gold PDH / PDL & Equal Highs / Equal Lows + Higher-TF Bias
+  const goldLiquidityPools = detectPDHPDLAndEqualLevels(
+    state.goldSeries,
+    state.goldOhlc
+  );
   const goldHorizontalLevels: HorizontalLevel[] = [];
   const goldShadedZones: ShadedZone[] = [];
+  let goldSweepConfirmed = false;
+  let goldFvgConfirmed = false;
   if (state.ictEnabled && state.goldSeries.length >= 4) {
+    if (goldLiquidityPools.pdh !== null) {
+      goldHorizontalLevels.push({
+        label: 'PDH',
+        value: goldLiquidityPools.pdh,
+        color: '#f59e0b',
+      });
+    }
+    if (goldLiquidityPools.pdl !== null) {
+      goldHorizontalLevels.push({
+        label: 'PDL',
+        value: goldLiquidityPools.pdl,
+        color: '#38bdf8',
+      });
+    }
+    if (goldLiquidityPools.eqh !== null) {
+      goldHorizontalLevels.push({
+        label: 'EQH (Liquidity)',
+        value: goldLiquidityPools.eqh,
+        color: '#fb7185',
+      });
+    }
+    if (goldLiquidityPools.eql !== null) {
+      goldHorizontalLevels.push({
+        label: 'EQL (Liquidity)',
+        value: goldLiquidityPools.eql,
+        color: '#34d399',
+      });
+    }
     if (state.ictShowSweep) {
       const sw = detectLiquiditySweep(state.goldSeries, 2, state.goldOhlc);
+      goldSweepConfirmed = sw.sig !== 'NEUTRAL';
       if (sw.prevHigh > 0) {
         goldHorizontalLevels.push(
           {label: 'ICT BSL (High)', value: sw.prevHigh, color: '#ec4899'},
@@ -1912,6 +2221,7 @@ export default function MarketDashboard() {
     }
     if (state.ictShowFvg) {
       const fv = detectFVG(state.goldSeries, 2, state.goldOhlc);
+      goldFvgConfirmed = fv.sig !== 'NEUTRAL';
       if (fv.fvgHigh !== null && fv.fvgLow !== null) {
         goldShadedZones.push({
           label: `ICT FVG (${fv.type})`,
@@ -1939,6 +2249,200 @@ export default function MarketDashboard() {
         });
       }
     }
+  }
+
+  // Plot Automated ICT/FVG Entry, SL, TP1, TP2 levels on Gold chart when enabled
+  if (
+    showSignalLevelsOnChart &&
+    goldIctSignal.hasData &&
+    goldIctSignal.direction !== 'NEUTRAL'
+  ) {
+    goldHorizontalLevels.push(
+      {
+        label: `${goldIctSignal.direction} Entry`,
+        value: goldIctSignal.entryPrice,
+        color: '#3b82f6',
+      },
+      {
+        label: 'SL',
+        value: goldIctSignal.stopLoss,
+        color: '#f43f5e',
+      },
+      {
+        label: 'TP1 (1:2)',
+        value: goldIctSignal.tp1,
+        color: '#10b981',
+      },
+      {
+        label: 'TP2 (1:3)',
+        value: goldIctSignal.tp2,
+        color: '#14b8a6',
+      }
+    );
+  }
+
+  // Global Cross-Page Sync: Effective USD/KHR + AI Signal Pause Gate
+  const effectiveUsdKhr =
+    state.acledaSell ?? state.interRate ?? state.nbcRate;
+  const upcomingRedEvent =
+    calendarEvents
+      .filter(
+        (ev) =>
+          typeof ev.minutesUntil === 'number' &&
+          ev.minutesUntil >= -15 &&
+          ev.minutesUntil <= 120
+      )
+      .sort((a, b) => (a.minutesUntil ?? 999) - (b.minutesUntil ?? 999))[0] ??
+    null;
+  const inPreNewsDangerWindow =
+    upcomingRedEvent !== null &&
+    typeof upcomingRedEvent.minutesUntil === 'number' &&
+    upcomingRedEvent.minutesUntil <= 30 &&
+    upcomingRedEvent.minutesUntil >= -15;
+  const ictFullConfirmation =
+    goldSweepConfirmed &&
+    goldFvgConfirmed &&
+    goldLiquidityPools.bias !== 'NEUTRAL';
+  const autoShouldPause =
+    (Boolean(state.aiRiskAnalysis?.signalPaused) ||
+      (state.aiRiskAnalysis?.overallRiskScore ?? 0) >= 7 ||
+      inPreNewsDangerWindow) &&
+    !ictFullConfirmation;
+  const effectiveSignalPaused =
+    state.aiSignalPauseOverride === 'FORCE_PAUSE'
+      ? true
+      : state.aiSignalPauseOverride === 'FORCE_ACTIVE'
+        ? false
+        : autoShouldPause;
+  const effectivePauseReasonKm =
+    state.aiSignalPauseOverride === 'FORCE_PAUSE'
+      ? 'អ្នកប្រើប្រាស់បានបើកផ្អាកសញ្ញា Entry ដោយដៃ (Manual AI Pause) លើគ្រប់ទំព័រ។'
+      : inPreNewsDangerWindow && upcomingRedEvent
+        ? `ព័ត៌មានក្រហម USD (${upcomingRedEvent.code}) ជិតចេញផ្សាយ — ផ្អាក Entry ដើម្បីការពារ Judas Swing រហូតមាន Sweep + MSS + FVG។`
+        : state.aiRiskAnalysis?.pauseReasonKm ||
+          'កំពុងផ្អាកសញ្ញា Entry បណ្ដោះអាសន្នដោយ AI Risk Filter រហូតមានការបញ្ជាក់ Liquidity Sweep + MSS + FVG។';
+
+  // Build Forex (USD/KHR) Chart Extra Lines (BB in Line mode; EMA 9/21/50 + RSI 14 handled natively in MarketChart)
+  const forexBb = calcBollingerSeries(state.interSeries, 5, 2);
+  const forexExtraLines: ChartLineSeries[] = [];
+  if (state.chartType === 'line') {
+    forexExtraLines.push(
+      {
+        label: 'BB Upper',
+        data: forexBb.upper,
+        color: '#f43f5e',
+        dashed: true,
+      },
+      {
+        label: 'BB Lower',
+        data: forexBb.lower,
+        color: '#10b981',
+        dashed: true,
+      }
+    );
+  }
+
+  // Fuel (Brent) Chart Extra Lines (EMA 9/21/50 + RSI 14 handled natively in MarketChart)
+  const brentBb = calcBollingerSeries(state.brentSeries, 5, 2);
+  const brentExtraLines: ChartLineSeries[] =
+    state.chartType === 'line'
+      ? [
+          {
+            label: 'BB Upper',
+            data: brentBb.upper,
+            color: '#f43f5e',
+            dashed: true,
+          },
+          {
+            label: 'BB Lower',
+            data: brentBb.lower,
+            color: '#38bdf8',
+            dashed: true,
+          },
+        ]
+      : [];
+
+  const forexHorizontalLevels: HorizontalLevel[] = [
+    ...(state.acledaSell !== null
+      ? [{label: 'ACLEDA Sell', value: state.acledaSell, color: '#3b82f6'}]
+      : []),
+    ...(state.acledaBuy !== null
+      ? [{label: 'ACLEDA Buy', value: state.acledaBuy, color: '#f59e0b'}]
+      : []),
+    ...(state.nbcRate !== null
+      ? [{label: 'NBC Official', value: state.nbcRate, color: '#10b981'}]
+      : []),
+  ];
+  const forexShadedZones: ShadedZone[] = [];
+  if (state.ictEnabled && state.interSeries.length >= 4) {
+    if (state.ictShowSweep) {
+      const sw = detectLiquiditySweep(state.interSeries, 2, state.interOhlc);
+      if (sw.prevHigh > 0) {
+        forexHorizontalLevels.push(
+          {label: 'ICT BSL (High)', value: sw.prevHigh, color: '#ec4899'},
+          {label: 'ICT SSL (Low)', value: sw.prevLow, color: '#06b6d4'}
+        );
+      }
+    }
+    if (state.ictShowFvg) {
+      const fv = detectFVG(state.interSeries, 2, state.interOhlc);
+      if (fv.fvgHigh !== null && fv.fvgLow !== null) {
+        forexShadedZones.push({
+          label: `ICT FVG (${fv.type})`,
+          low: fv.fvgLow,
+          high: fv.fvgHigh,
+          color: '#a855f7',
+        });
+        if (fv.ceMid !== null) {
+          forexHorizontalLevels.push({
+            label: 'FVG CE 50%',
+            value: fv.ceMid,
+            color: '#a855f7',
+          });
+        }
+      }
+    }
+    if (state.ictShowOb) {
+      const ob = detectOrderBlock(state.interSeries, 2, state.interOhlc);
+      if (ob.obHigh !== null && ob.obLow !== null) {
+        forexShadedZones.push({
+          label: `ICT ${ob.sig === 'BUY' ? 'Bullish' : 'Bearish'} OB`,
+          low: ob.obLow,
+          high: ob.obHigh,
+          color: ob.sig === 'BUY' ? '#10b981' : '#f43f5e',
+        });
+      }
+    }
+  }
+
+  // Plot Automated ICT/FVG Entry, SL, TP1, TP2 levels on Forex chart when enabled
+  if (
+    showSignalLevelsOnChart &&
+    forexIctSignal.hasData &&
+    forexIctSignal.direction !== 'NEUTRAL'
+  ) {
+    forexHorizontalLevels.push(
+      {
+        label: `${forexIctSignal.direction} Entry`,
+        value: forexIctSignal.entryPrice,
+        color: '#6366f1',
+      },
+      {
+        label: 'SL',
+        value: forexIctSignal.stopLoss,
+        color: '#f43f5e',
+      },
+      {
+        label: 'TP1 (1:2)',
+        value: forexIctSignal.tp1,
+        color: '#10b981',
+      },
+      {
+        label: 'TP2 (1:3)',
+        value: forexIctSignal.tp2,
+        color: '#14b8a6',
+      }
+    );
   }
 
   // Cambodia Gold Series (Tael & Chi derived strictly from real fetched goldSeries & goldOhlc)
@@ -2153,7 +2657,9 @@ export default function MarketDashboard() {
           ? t('រយៈពេលប្រចាំសប្ដាហ៍ (Position): ៣ – ១០ ថ្ងៃ', 'Position Hold: 3 – 10 Days')
           : state.timeframe === '1w'
             ? t('រយៈពេលសប្ដាហ៍ (Weekly Swing): ១ – ៣ សប្ដាហ៍', 'Weekly Swing: 1 – 3 Weeks')
-            : t('រយៈពេលវែង (Macro): ២ – ៦ សប្ដាហ៍', 'Macro Hold: 2 – 6 Weeks');
+            : state.timeframe === '1y'
+              ? t('រយៈពេលវែងប្រចាំឆ្នាំ (Yearly Macro): ៣ – ១២ ខែ', 'Yearly Macro: 3 – 12 Months')
+              : t('រយៈពេលវែង (Macro): ២ – ៦ សប្ដាហ៍', 'Macro Hold: 2 – 6 Weeks');
 
   const capNum = Math.max(10, parseFloat(riskCapitalUsd) || 1000);
   const maxRisk1PctUsd = capNum * 0.01;
@@ -2687,9 +3193,9 @@ export default function MarketDashboard() {
                 </button>
               </div>
 
-              {/* Group B: Timeframes 1h, 4h, 1D, 1W, 1M */}
+              {/* Group B: Timeframes 1h, 4h, 1D, 1W, 1M, 1Y */}
               <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-0.5 font-mono tabular-nums shrink-0">
-                {(['1h', '4h', '1d', '1w', '1M'] as const).map((tf) => (
+                {(['1h', '4h', '1d', '1w', '1M', '1y'] as const).map((tf) => (
                   <button
                     key={tf}
                     type="button"
@@ -2700,7 +3206,13 @@ export default function MarketDashboard() {
                         : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    {tf === '1d' ? '1D' : tf === '1w' ? '1W' : tf}
+                    {tf === '1d'
+                      ? '1D'
+                      : tf === '1w'
+                        ? '1W'
+                        : tf === '1y'
+                          ? '1Y'
+                          : tf}
                   </button>
                 ))}
               </div>
@@ -3088,6 +3600,28 @@ export default function MarketDashboard() {
             );
           })()}
 
+        {/* Cross-Page AI Risk Filter & Signal Pause Banner */}
+        {(state.activePage === 'forex' ||
+          state.activePage === 'gold' ||
+          state.activePage === 'fuel') && (
+          <AiRiskBanner
+            page={state.activePage}
+            state={state}
+            effectiveSignalPaused={effectiveSignalPaused}
+            pauseReasonKm={effectivePauseReasonKm}
+            upcomingEvent={upcomingRedEvent}
+            aiLoading={aiLoading}
+            onRunAiAnalysis={() => void handleRunAiAnalysis()}
+            onChangeOverride={(mode) =>
+              updateState((prev) => ({...prev, aiSignalPauseOverride: mode}))
+            }
+            onOpenRiskCenter={() => {
+              updateState((prev) => ({...prev, activePage: 'info'}));
+              setActiveInfoTab('ai_risk');
+            }}
+          />
+        )}
+
         {/* Global Overview KPI Strip */}
         {state.activePage !== 'info' && (
           <section
@@ -3246,17 +3780,21 @@ export default function MarketDashboard() {
                   </div>
                 </div>
 
-                {/* Card 2: Cambodia Tael (តម្លឹង) */}
+                {/* Card 2: Cambodia Tael (តម្លឹង) with Inline Local Spread & KHR Conversion */}
                 <div className="rounded-xl p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
                   <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                     <span className="font-semibold text-blue-600 dark:text-blue-400">
-                      តម្លៃមាសគិតជាតម្លឹង (ខ្នាតខ្មែរ 37.5g)
+                      តម្លៃមាសគិតជាតម្លឹង (37.5g ≈ 1.20565 oz)
                     </span>
                     <span>មាសគីឡូ 99.99% (24K)</span>
                   </div>
                   <div>
                     <div className="text-xs text-slate-500 dark:text-slate-400">
-                      គណនាផ្ទាល់ពីតម្លៃមាសពិភពលោក (1 តម្លឹង = 37.5g)
+                      គណនាស្វ័យប្រវត្តិ × អត្រា USD/KHR (
+                      {effectiveUsdKhr
+                        ? `${effectiveUsdKhr.toLocaleString()} ៛`
+                        : '--'}
+                      )
                     </div>
                     <div className="text-2xl font-bold font-mono tabular-nums mt-0.5">
                       {taelPrice !== null
@@ -3267,24 +3805,52 @@ export default function MarketDashboard() {
                         : '--'}
                     </div>
                   </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums pt-1 border-t border-slate-100 dark:border-slate-800/80">
-                    {taelPrice !== null && activeUsdRate !== null
-                      ? `គិតជាប្រាក់រៀល: ${(taelPrice * activeUsdRate).toLocaleString('en-US', {maximumFractionDigits: 0})} ៛ / តម្លឹង`
-                      : '--'}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums pt-1 border-t border-slate-100 dark:border-slate-800/80">
+                    <span>
+                      {taelPrice !== null && effectiveUsdKhr !== null
+                        ? `${Math.round(taelPrice * effectiveUsdKhr).toLocaleString('en-US')} ៛ / តម្លឹង`
+                        : '--'}
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-sans text-slate-400">
+                      <span>គម្លាតហាង ($):</span>
+                      <input
+                        type="number"
+                        step="1"
+                        value={state.khGoldPremiumPerTael}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          updateState((prev) => ({
+                            ...prev,
+                            khGoldPremiumPerTael: isFinite(v) ? v : 0,
+                          }));
+                        }}
+                        className="w-16 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-xs text-slate-900 dark:text-amber-300"
+                      />
+                    </label>
                   </div>
                 </div>
 
-                {/* Card 3: Cambodia Chi (ជី) */}
+                {/* Card 3: Cambodia Chi (ជី) & UTC+7 ICT Killzones / 4H-1D Bias */}
                 <div className="rounded-xl p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
                   <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                     <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                      តម្លៃមាសគិតជាជី (ខ្នាតខ្មែរ 3.75g)
+                      តម្លៃមាសគិតជាជី (3.75g) & ICT Bias
                     </span>
-                    <span>1 តម្លឹង = 10 ជី</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                        goldLiquidityPools.bias === 'BULLISH'
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : goldLiquidityPools.bias === 'BEARISH'
+                            ? 'bg-rose-500/15 text-rose-400'
+                            : 'bg-slate-700/50 text-slate-300'
+                      }`}
+                    >
+                      4H/1D Bias: {goldLiquidityPools.bias}
+                    </span>
                   </div>
                   <div>
                     <div className="text-xs text-slate-500 dark:text-slate-400">
-                      គណនាផ្ទាល់ពីតម្លៃមាសពិភពលោក (1 ជី = 3.75g)
+                      1 តម្លឹង = 10 ជី · {killzoneObj.label}
                     </div>
                     <div className="text-2xl font-bold font-mono tabular-nums mt-0.5">
                       {chiPrice !== null
@@ -3295,10 +3861,23 @@ export default function MarketDashboard() {
                         : '--'}
                     </div>
                   </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums pt-1 border-t border-slate-100 dark:border-slate-800/80">
-                    {chiPrice !== null && activeUsdRate !== null
-                      ? `គិតជាប្រាក់រៀល: ${(chiPrice * activeUsdRate).toLocaleString('en-US', {maximumFractionDigits: 0})} ៛ / ជី`
-                      : '--'}
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums pt-1 border-t border-slate-100 dark:border-slate-800/80 space-y-1">
+                    <div>
+                      {chiPrice !== null && effectiveUsdKhr !== null
+                        ? `ប្រាក់រៀល: ${Math.round(chiPrice * effectiveUsdKhr).toLocaleString('en-US')} ៛ / ជី`
+                        : '--'}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 text-[10px]">
+                      <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-sky-300">
+                        Asian 07-12
+                      </span>
+                      <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-amber-300">
+                        London 14-17
+                      </span>
+                      <span className="rounded bg-slate-800/80 px-1.5 py-0.5 text-emerald-300">
+                        NY 19-22 (UTC+7)
+                      </span>
+                    </div>
                   </div>
                 </div>
               </>
@@ -3414,21 +3993,31 @@ export default function MarketDashboard() {
               <div className="lg:col-span-2 rounded-xl p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <h2 className="text-sm sm:text-base font-semibold">
-                    ក្រាបអត្រាប្តូរប្រាក់ Forex អន្តរជាតិ (USD/KHR OHLC) ធៀបនឹងអត្រាធនាគារអេស៊ីលីដា
+                    ក្រាបអត្រាប្តូរប្រាក់ Forex អន្តរជាតិ (USD/KHR OHLC & ICT Zones) ធៀបនឹងអេស៊ីលីដា
                   </h2>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
-                    {usdTrendingUp ? (
+                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    {state.ictEnabled && state.ictShowKillzone && (
                       <>
-                        <ArrowUpRight className="w-3.5 h-3.5 text-emerald-500" />
-                        <span>និន្នាការ: កើនឡើង</span>
-                      </>
-                    ) : (
-                      <>
-                        <ArrowDownRight className="w-3.5 h-3.5 text-rose-500" />
-                        <span>និន្នាការ: ថយចុះ</span>
+                        <span className="text-indigo-600 dark:text-indigo-400 font-medium">
+                          {killzoneObj.label}
+                        </span>
+                        <span aria-hidden="true">·</span>
                       </>
                     )}
-                  </span>
+                    <span className="inline-flex items-center gap-1">
+                      {usdTrendingUp ? (
+                        <>
+                          <ArrowUpRight className="w-3.5 h-3.5 text-emerald-500" />
+                          <span>និន្នាការ: កើនឡើង</span>
+                        </>
+                      ) : (
+                        <>
+                          <ArrowDownRight className="w-3.5 h-3.5 text-rose-500" />
+                          <span>និន្នាការ: ថយចុះ</span>
+                        </>
+                      )}
+                    </span>
+                  </div>
                 </div>
                 <MarketChart
                   labels={state.rateLabels}
@@ -3437,27 +4026,43 @@ export default function MarketDashboard() {
                   primarySeries={state.interSeries}
                   primaryColor="#3b82f6"
                   primaryOhlc={state.interOhlc}
-                  horizontalLevels={[
-                    ...(state.acledaSell !== null
-                      ? [
-                          {
-                            label: 'ACLEDA Sell',
-                            value: state.acledaSell,
-                            color: '#3b82f6',
-                          },
-                        ]
-                      : []),
-                    ...(state.acledaBuy !== null
-                      ? [
-                          {
-                            label: 'ACLEDA Buy',
-                            value: state.acledaBuy,
-                            color: '#f59e0b',
-                          },
-                        ]
-                      : []),
-                  ]}
+                  extraLines={forexExtraLines}
+                  horizontalLevels={forexHorizontalLevels}
+                  shadedZones={forexShadedZones}
                   decimals={2}
+                  enableTechnicalControls
+                  defaultShowEma
+                  defaultShowRsi
+                />
+              </div>
+            )}
+
+            {/* FOREX AUTOMATED ICT + FVG BUY/SELL SIGNAL PANEL */}
+            {state.activePage === 'forex' && (
+              <div className="lg:col-span-2">
+                <IctFvgAutoSignalPanel
+                  signal={forexIctSignal}
+                  timeframe={state.timeframe}
+                  signalPaused={effectiveSignalPaused}
+                  pauseReasonKm={effectivePauseReasonKm}
+                  showLevelsOnChart={showSignalLevelsOnChart}
+                  onToggleLevelsOnChart={() =>
+                    setShowSignalLevelsOnChart((v) => !v)
+                  }
+                  onSendTelegramSignal={(msg) =>
+                    void handleSendTelegramMessage(msg)
+                  }
+                  isSendingTelegram={isSendingTelegram}
+                />
+              </div>
+            )}
+
+            {/* FOREX UNIFIED EXTENSION: ACLEDA vs NBC + Major FX, DXY (EMA 20/50 & RSI 14) & Multi-Currency Converter */}
+            {state.activePage === 'forex' && (
+              <div className="lg:col-span-2">
+                <ForexDxyMultiConverterSection
+                  state={state}
+                  effectiveUsdKhr={effectiveUsdKhr}
                 />
               </div>
             )}
@@ -3468,7 +4073,7 @@ export default function MarketDashboard() {
                 <div className="rounded-xl p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <h2 className="text-sm sm:text-base font-semibold">
-                      ក្រាបតម្លៃមាសអន្តរជាតិ (XAU/USD OHLC & ICT Zones)
+                      ក្រាបតម្លៃមាសអន្តរជាតិ (XAU/USD OHLC · EMA · RSI & ICT/FVG)
                     </h2>
                     <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                       {state.ictEnabled && state.ictShowKillzone && (
@@ -3505,13 +4110,16 @@ export default function MarketDashboard() {
                     horizontalLevels={goldHorizontalLevels}
                     shadedZones={goldShadedZones}
                     decimals={2}
+                    enableTechnicalControls
+                    defaultShowEma
+                    defaultShowRsi
                   />
                 </div>
 
                 <div className="rounded-xl p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <h2 className="text-sm sm:text-base font-semibold">
-                      ក្រាបតម្លៃមាសក្នុងប្រទេសកម្ពុជា ($ / តម្លឹង និង ជី)
+                      ក្រាបតម្លៃមាសក្នុងប្រទេសកម្ពុជា ($ / តម្លឹង និង ជី · EMA & RSI)
                     </h2>
                     <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                       មាស 24K ·{' '}
@@ -3536,17 +4144,40 @@ export default function MarketDashboard() {
                     ]}
                     decimals={2}
                     rightDecimals={2}
+                    enableTechnicalControls
+                    defaultShowEma
+                    defaultShowRsi
+                  />
+                </div>
+
+                {/* GOLD AUTOMATED ICT + FVG BUY/SELL SIGNAL PANEL */}
+                <div className="lg:col-span-2">
+                  <IctFvgAutoSignalPanel
+                    signal={goldIctSignal}
+                    timeframe={state.timeframe}
+                    signalPaused={effectiveSignalPaused}
+                    pauseReasonKm={effectivePauseReasonKm}
+                    showLevelsOnChart={showSignalLevelsOnChart}
+                    onToggleLevelsOnChart={() =>
+                      setShowSignalLevelsOnChart((v) => !v)
+                    }
+                    onSendTelegramSignal={(msg) =>
+                      void handleSendTelegramMessage(msg)
+                    }
+                    isSendingTelegram={isSendingTelegram}
+                    effectiveUsdKhr={effectiveUsdKhr}
+                    goldPremiumPerTael={state.khGoldPremiumPerTael}
                   />
                 </div>
               </>
             )}
 
-            {/* FUEL CHART (Real ICE Brent Crude Oil BZ=F OHLC Candlesticks) */}
+            {/* FUEL CHART (Real ICE Brent Crude Oil BZ=F OHLC Candlesticks + EMA & RSI) */}
             {state.activePage === 'fuel' && (
               <div className="lg:col-span-2 rounded-xl p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <h2 className="text-sm sm:text-base font-semibold">
-                    ក្រាបតម្លៃប្រេងឆៅពិភពលោក (ICE Brent Crude Oil BZ=F OHLC $/bbl)
+                    ក្រាបតម្លៃប្រេងឆៅពិភពលោក (ICE Brent Crude Oil BZ=F · EMA 9/21/50 & RSI 14)
                   </h2>
                   <span className="text-xs text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
                     {fuelTrendingDown ? (
@@ -3569,6 +4200,7 @@ export default function MarketDashboard() {
                   primarySeries={state.brentSeries}
                   primaryColor="#10b981"
                   primaryOhlc={state.brentOhlc}
+                  extraLines={brentExtraLines}
                   horizontalLevels={
                     state.wtiOil !== null
                       ? [
@@ -3581,6 +4213,21 @@ export default function MarketDashboard() {
                       : []
                   }
                   decimals={2}
+                  enableTechnicalControls
+                  defaultShowEma
+                  defaultShowRsi
+                />
+              </div>
+            )}
+
+            {/* FUEL UNIFIED EXTENSION: EA92 / EA95 / Diesel (KHR/L & USD/L) + AI Next-Round Fuel Forecast */}
+            {state.activePage === 'fuel' && (
+              <div className="lg:col-span-2">
+                <FuelCambodiaAndAiForecastSection
+                  state={state}
+                  effectiveUsdKhr={effectiveUsdKhr}
+                  aiLoading={aiLoading}
+                  onRunAiAnalysis={() => void handleRunAiAnalysis()}
                 />
               </div>
             )}
@@ -3631,41 +4278,64 @@ export default function MarketDashboard() {
                 </span>
               </div>
 
-              {/* ATR Trade Setup Parameters + Holding Duration & Risk Management */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-3 border-y border-slate-200 dark:border-slate-800 text-xs">
-                <div>
-                  <div className="text-slate-500 dark:text-slate-400">
-                    ចំណុចចូលទីផ្សារ (Entry)
+              {/* ATR Trade Setup Parameters + AI Signal Pause Gate */}
+              {effectiveSignalPaused ? (
+                <div className="rounded-xl border border-amber-500/45 bg-amber-950/30 p-4 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="font-bold text-amber-300">
+                      ⏸ AI Signal Pause សកម្ម — សញ្ញា Entry / SL / TP ត្រូវបានផ្អាកបណ្ដោះអាសន្ន
+                    </div>
+                    <p className="text-slate-300">{effectivePauseReasonKm}</p>
                   </div>
-                  <div className="text-base font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400 mt-0.5">
-                    {stratSeries.length ? entryPrice.toFixed(stratDec) : '--'}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateState((prev) => ({
+                        ...prev,
+                        aiSignalPauseOverride: 'FORCE_ACTIVE',
+                      }))
+                    }
+                    className="rounded-lg border border-amber-400/50 bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/30"
+                  >
+                    បើកមើល Entry ដោយដៃ
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-3 border-y border-slate-200 dark:border-slate-800 text-xs">
+                  <div>
+                    <div className="text-slate-500 dark:text-slate-400">
+                      ចំណុចចូលទីផ្សារ (Entry)
+                    </div>
+                    <div className="text-base font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400 mt-0.5">
+                      {stratSeries.length ? entryPrice.toFixed(stratDec) : '--'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500 dark:text-slate-400">
+                      កាត់ខាតការពារហានិភ័យ (Stop Loss)
+                    </div>
+                    <div className="text-base font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400 mt-0.5">
+                      {stratSeries.length ? stopLoss.toFixed(stratDec) : '--'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500 dark:text-slate-400">
+                      គោលដៅចំណេញទី១ (TP1 · RR 1:2)
+                    </div>
+                    <div className="text-base font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
+                      {stratSeries.length ? tp1Price.toFixed(stratDec) : '--'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500 dark:text-slate-400">
+                      គោលដៅចំណេញទី២ (TP2 · RR 1:3)
+                    </div>
+                    <div className="text-base font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-0.5">
+                      {stratSeries.length ? tp2Price.toFixed(stratDec) : '--'}
+                    </div>
                   </div>
                 </div>
-                <div>
-                  <div className="text-slate-500 dark:text-slate-400">
-                    កាត់ខាតការពារហានិភ័យ (Stop Loss)
-                  </div>
-                  <div className="text-base font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400 mt-0.5">
-                    {stratSeries.length ? stopLoss.toFixed(stratDec) : '--'}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-slate-500 dark:text-slate-400">
-                    គោលដៅចំណេញទី១ (TP1 · RR 1:2)
-                  </div>
-                  <div className="text-base font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5">
-                    {stratSeries.length ? tp1Price.toFixed(stratDec) : '--'}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-slate-500 dark:text-slate-400">
-                    គោលដៅចំណេញទី២ (TP2 · RR 1:3)
-                  </div>
-                  <div className="text-base font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-0.5">
-                    {stratSeries.length ? tp2Price.toFixed(stratDec) : '--'}
-                  </div>
-                </div>
-              </div>
+              )}
 
               {/* Actionable Trade Timing, Killzone Window & 1% Risk Position Sizing Plan */}
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
@@ -4048,6 +4718,17 @@ export default function MarketDashboard() {
                 })()}
               </div>
             </div>
+
+            {/* Dedicated Gemini AI Market Analysis & Multi-Horizon Forecasting Studio */}
+            <AiForecastStudio
+              state={state}
+              activePage={state.activePage}
+              horizon={aiHorizon}
+              onChangeHorizon={setAiHorizon}
+              aiLoading={aiLoading}
+              aiError={aiError}
+              onRunForecast={(opts) => void handleRunAiAnalysis(opts)}
+            />
           </section>
         )}
 
@@ -4060,6 +4741,13 @@ export default function MarketDashboard() {
               role="tablist"
             >
               {[
+                {
+                  id: 'ai_risk',
+                  label: t(
+                    'AI & ហានិភ័យ (ប្រតិទិន USD)',
+                    'AI Risk & USD Calendar'
+                  ),
+                },
                 {
                   id: 'converter',
                   label: t('គណនាប្តូរប្រាក់ មាស & ប្រេង', 'Calculators (FX/Gold/Fuel)'),
@@ -4114,6 +4802,51 @@ export default function MarketDashboard() {
                 );
               })}
             </div>
+
+            {/* Tab 0: Unified Gemini AI Sentiment, Red USD Calendar (UTC+7), Pre-News Bot & Position Sizing */}
+            {activeInfoTab === 'ai_risk' && (
+              <div className="p-4 sm:p-6 space-y-5">
+                <AiForecastStudio
+                  state={state}
+                  activePage={state.activePage}
+                  horizon={aiHorizon}
+                  onChangeHorizon={setAiHorizon}
+                  aiLoading={aiLoading}
+                  aiError={aiError}
+                  onRunForecast={(opts) => void handleRunAiAnalysis(opts)}
+                />
+                <RiskAndNewsCenterPanel
+                  state={state}
+                  nowMs={nowMs || Date.now()}
+                  calendarEvents={calendarEvents}
+                  onUpdateCalendarEvent={(id, field, value) => {
+                    setCalendarEvents((prev) =>
+                      prev.map((ev) =>
+                        ev.id === id ? {...ev, [field]: value} : ev
+                      )
+                    );
+                  }}
+                  aiLoading={aiLoading}
+                  aiError={aiError}
+                  onRunAiAnalysis={() => void handleRunAiAnalysis()}
+                  onTogglePreNewsTelegram={(enabled) =>
+                    updateState((prev) => ({
+                      ...prev,
+                      preNewsTelegramEnabled: enabled,
+                    }))
+                  }
+                  onSendPreNewsTest={() => {
+                    const nextEv = calendarEvents[0];
+                    const holiday = isCambodiaHolidayOrWeekend(Date.now());
+                    const msg = `⚠️ [សាកល្បងព្រមានមុនព័ត៌មានក្រហម USD]\n• ព្រឹត្តិការណ៍៖ ${nextEv ? `${nextEv.code} — ${nextEv.titleKm}` : 'FOMC / CPI / NFP'}\n• ម៉ោងកម្ពុជា៖ ${nextEv?.cambodiaTimeLabel ?? '19:30 / 20:30 (UTC+7)'}\n• ស្ថានភាពថ្ងៃនេះ៖ ${holiday.reasonKm}\n• អនុសាសន៍៖ រំកិល SL មក Break-Even ឬបិទ Order មុន 15–30 នាទី!`;
+                    void dispatchAutoTelegram(msg, `prenews_test_${Date.now()}`);
+                    showToast('បានផ្ញើសារសាកល្បង Pre-News ទៅ Telegram', 'success');
+                  }}
+                  effectiveUsdKhr={effectiveUsdKhr}
+                  taelUsd={taelPrice}
+                />
+              </div>
+            )}
 
             {/* Tab 1: Currency, Gold & Fuel Calculators */}
             {activeInfoTab === 'converter' && (
@@ -4799,9 +5532,13 @@ export default function MarketDashboard() {
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm"
                     >
                       <option value="GOLD">មាស XAU/USD ($/oz)</option>
+                      <option value="GOLD_TAEL">
+                        មាសតម្លឹងក្នុងស្រុក ($/តម្លឹង)
+                      </option>
                       <option value="ACLEDA_SELL">ACLEDA Sell (KHR)</option>
                       <option value="INTER_USD">Forex អន្តរជាតិ (KHR)</option>
                       <option value="KH_GASOLINE">សាំងកម្ពុជា (៛/L)</option>
+                      <option value="BRENT_OIL">ប្រេងឆៅ Brent ($/bbl)</option>
                     </select>
                   </div>
                   <div>
@@ -4859,15 +5596,20 @@ export default function MarketDashboard() {
                     state.alerts.map((a) => {
                       const assetLabels: Record<string, string> = {
                         GOLD: 'មាស XAU/USD ($/oz)',
+                        GOLD_TAEL: 'មាសតម្លឹងក្នុងស្រុក ($/តម្លឹង)',
                         ACLEDA_SELL: 'ACLEDA Sell (KHR)',
                         INTER_USD: 'Forex អន្តរជាតិ (KHR)',
                         KH_GASOLINE: 'សាំងកម្ពុជា (៛/L)',
+                        BRENT_OIL: 'ប្រេងឆៅ Brent ($/bbl)',
                       };
                       const currentVals: Record<string, number | null> = {
                         GOLD: state.goldOz,
+                        GOLD_TAEL:
+                          taelPrice !== null ? Number(taelPrice.toFixed(2)) : null,
                         ACLEDA_SELL: state.acledaSell,
                         INTER_USD: state.interRate,
                         KH_GASOLINE: state.khGasoline,
+                        BRENT_OIL: state.brentOil,
                       };
                       const cur = currentVals[a.asset];
                       const triggered =
