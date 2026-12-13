@@ -1450,6 +1450,14 @@ export default function MarketDashboard() {
                     typeof data.khDiesel === 'number'
                       ? data.khDiesel
                       : prev.khDiesel,
+                  khFuelSource:
+                    typeof data.khFuelSource === 'string'
+                      ? data.khFuelSource
+                      : prev.khFuelSource,
+                  khFuelAsOf:
+                    typeof data.khFuelAsOf === 'string'
+                      ? data.khFuelAsOf
+                      : prev.khFuelAsOf,
                   fuelUpdatedAt: fullDateTime,
                   fuelLastDelta: deltaSummary,
                 };
@@ -2553,7 +2561,7 @@ export default function MarketDashboard() {
   };
   const totalGrams = numGoldQty * (gramsMap[convGoldUnit] || 1);
   const goldUsdVal = pricePerGram !== null ? totalGrams * pricePerGram : null;
-  const activeUsdRate = state.acledaSell ?? state.interRate;
+  const activeUsdRate = effectiveUsdKhr;
   const goldKhrVal =
     goldUsdVal !== null && activeUsdRate !== null
       ? goldUsdVal * activeUsdRate
@@ -3963,38 +3971,66 @@ export default function MarketDashboard() {
             {/* FUEL KPI GROUP */}
             {state.activePage === 'fuel' && (
               <>
-                {/* Card 1: Cambodia Regular Gasoline */}
+                {/* Card 1: Cambodia Gasoline (EA92 Regular & EA95 Super) */}
                 <div className="rounded-xl p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
-                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                    <span className="font-semibold text-rose-600 dark:text-rose-400">
-                      សាំងធម្មតា (Cambodia Gasoline)
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="font-semibold text-amber-600 dark:text-amber-400">
+                      សាំងកម្ពុជា (EA92 & EA95)
                     </span>
-                    <span>ទាញផ្ទាល់ពី GlobalPetrolPrices</span>
+                    <span className="truncate">
+                      {state.khFuelSource || 'ក្រសួងពាណិជ្ជកម្ម (MOC)'}
+                      {state.khFuelAsOf ? ` · ${state.khFuelAsOf}` : ''}
+                    </span>
                   </div>
-                  <div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                      តម្លៃលក់រាយក្នុងប្រទេសកម្ពុជា
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        សាំងធម្មតា (EA92)
+                      </div>
+                      <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums mt-0.5">
+                        {state.khGasoline !== null
+                          ? `${state.khGasoline.toLocaleString()} ៛`
+                          : '--'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                        {state.khGasoline !== null && activeUsdRate !== null
+                          ? `≈ $${(state.khGasoline / activeUsdRate).toFixed(2)} / លីត្រ`
+                          : '--'}
+                      </div>
                     </div>
-                    <div className="text-2xl font-bold font-mono tabular-nums mt-0.5">
-                      {state.khGasoline !== null
-                        ? `${state.khGasoline.toLocaleString()} ៛ / លីត្រ`
-                        : '--'}
+                    <div className="border-l border-slate-200 dark:border-slate-800 pl-3">
+                      <div className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                        សាំងស៊ុបពែរ (EA95)
+                      </div>
+                      <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400 mt-0.5">
+                        {state.khGasolineSuper !== null
+                          ? `${state.khGasolineSuper.toLocaleString()} ៛`
+                          : '--'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                        {state.khGasolineSuper !== null && activeUsdRate !== null
+                          ? `≈ $${(state.khGasolineSuper / activeUsdRate).toFixed(2)} / លីត្រ`
+                          : '--'}
+                      </div>
                     </div>
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums pt-1 border-t border-slate-100 dark:border-slate-800/80">
-                    {state.khGasoline !== null && activeUsdRate !== null
-                      ? `គិតជាដុល្លារ: $${(state.khGasoline / activeUsdRate).toFixed(2)} / លីត្រ`
+                    {activeUsdRate !== null
+                      ? `គណនាតាម USD/KHR ស្នូល: ${activeUsdRate.toLocaleString()} ៛`
                       : 'មិនទាន់មានទិន្នន័យ'}
                   </div>
                 </div>
 
                 {/* Card 2: Cambodia Diesel */}
                 <div className="rounded-xl p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
-                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                     <span className="font-semibold text-blue-600 dark:text-blue-400">
                       ប្រេងម៉ាស៊ូត (Cambodia Diesel)
                     </span>
-                    <span>ទាញផ្ទាល់ពី GlobalPetrolPrices</span>
+                    <span className="truncate">
+                      {state.khFuelSource || 'ក្រសួងពាណិជ្ជកម្ម (MOC)'}
+                      {state.khFuelAsOf ? ` · ${state.khFuelAsOf}` : ''}
+                    </span>
                   </div>
                   <div>
                     <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -4008,7 +4044,7 @@ export default function MarketDashboard() {
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums pt-1 border-t border-slate-100 dark:border-slate-800/80">
                     {state.khDiesel !== null && activeUsdRate !== null
-                      ? `គិតជាដុល្លារ: $${(state.khDiesel / activeUsdRate).toFixed(2)} / លីត្រ`
+                      ? `≈ $${(state.khDiesel / activeUsdRate).toFixed(2)} / លីត្រ (USD/KHR: ${activeUsdRate.toLocaleString()} ៛)`
                       : 'មិនទាន់មានទិន្នន័យ'}
                   </div>
                 </div>

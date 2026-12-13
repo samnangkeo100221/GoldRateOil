@@ -8,8 +8,6 @@ import {
   Calculator,
   CalendarClock,
   CheckCircle2,
-  Droplets,
-  Flame,
   Globe,
   Loader2,
   PauseCircle,
@@ -692,120 +690,60 @@ export function FuelCambodiaAndAiForecastSection({
     return {diffPct, bull};
   }, [state.brentSeries]);
 
-  const toUsdPerLiter = (khr: number | null) =>
-    khr !== null && effectiveUsdKhr && effectiveUsdKhr > 0
-      ? `$${(khr / effectiveUsdKhr).toFixed(3)} / លីត្រ`
-      : '--';
-
-  const cards = [
-    {
-      title: 'សាំងធម្មតា (EA92 Regular)',
-      khr: state.khGasoline,
-      accent: 'text-amber-300 border-amber-500/30 bg-amber-950/20',
-      icon: Flame,
-    },
-    {
-      title: 'សាំងស៊ុបពែរ (EA95 Super)',
-      khr: state.khGasolineSuper,
-      accent: 'text-rose-300 border-rose-500/30 bg-rose-950/20',
-      icon: Flame,
-    },
-    {
-      title: 'ប្រេងម៉ាស៊ូត (Diesel)',
-      khr: state.khDiesel,
-      accent: 'text-sky-300 border-sky-500/30 bg-sky-950/20',
-      icon: Droplets,
-    },
-  ];
-
   return (
-    <div className="space-y-4">
-      <div className="rounded-2xl border border-slate-800 bg-[#101828] p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-bold text-slate-100">
-            តម្លៃប្រេងលក់រាយកម្ពុជា (គិតទាំង រៀល/លីត្រ និង $/លីត្រ តាមអត្រា USD/KHR ផ្ទាល់)
+    <div className="rounded-2xl border border-indigo-500/35 bg-indigo-950/25 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Sparkles className="h-4 w-4 text-indigo-300" />
+          <h3 className="text-sm font-bold text-indigo-100">
+            AI ព្យាករណ៍និន្នាការតម្លៃប្រេងកម្ពុជាជុំបន្ទាប់ (ថ្ងៃទី ១ / ១១ / ២១)
           </h3>
-          <span className="rounded-md border border-slate-700 bg-[#0B1220] px-2 py-0.5 font-mono text-[11px] text-slate-300">
-            USD/KHR ស្នូល៖{' '}
-            {effectiveUsdKhr ? `${effectiveUsdKhr.toLocaleString()} ៛` : '--'}
-          </span>
         </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          {cards.map((c) => {
-            const Icon = c.icon;
-            return (
-              <div key={c.title} className={`rounded-xl border p-3.5 ${c.accent}`}>
-                <div className="flex items-center gap-2 text-xs font-semibold">
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{c.title}</span>
-                </div>
-                <div className="mt-2 font-mono text-xl font-bold text-slate-100">
-                  {c.khr !== null ? `${c.khr.toLocaleString()} ៛/លីត្រ` : '--'}
-                </div>
-                <div className="mt-0.5 font-mono text-xs text-slate-300">
-                  ≈ {toUsdPerLiter(c.khr)}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="rounded-2xl border border-indigo-500/35 bg-indigo-950/25 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-indigo-300" />
-            <h3 className="text-sm font-bold text-indigo-100">
-              AI ព្យាករណ៍និន្នាការតម្លៃប្រេងកម្ពុជាជុំបន្ទាប់ (ថ្ងៃទី ១ / ១១ / ២១)
-            </h3>
-          </div>
-          <button
-            type="button"
-            onClick={onRunAiAnalysis}
-            disabled={aiLoading}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/25 px-3 py-1.5 text-xs font-semibold text-indigo-100 hover:bg-indigo-500/35 disabled:opacity-60"
-          >
-            {aiLoading ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5" />
-            )}
-            ព្យាករណ៍ដោយ Gemini AI
-          </button>
-        </div>
-
-        <p className="mt-2.5 text-xs leading-relaxed text-slate-200">
-          {state.aiRiskAnalysis?.fuelNextRoundForecastKm ? (
-            state.aiRiskAnalysis.fuelNextRoundForecastKm
-          ) : brentEmaTrend ? (
-            <>
-              ផ្អែកលើ Brent (
-              {state.brentOil !== null ? `$${state.brentOil.toFixed(2)}` : '--'}) &
-              WTI ({state.wtiOil !== null ? `$${state.wtiOil.toFixed(2)}` : '--'}) បម្រែបម្រួល{' '}
-              <strong
-                className={
-                  brentEmaTrend.diffPct >= 0 ? 'text-rose-300' : 'text-emerald-300'
-                }
-              >
-                {brentEmaTrend.diffPct >= 0 ? '+' : ''}
-                {brentEmaTrend.diffPct.toFixed(2)}%
-              </strong>{' '}
-              រួមជាមួយអត្រា USD/KHR (
-              {effectiveUsdKhr ? `${effectiveUsdKhr.toLocaleString()} ៛` : '--'}) ➔
-              និន្នាការប្រេងជុំបន្ទាប់អាច{' '}
-              <strong>
-                {brentEmaTrend.bull
-                  ? 'មានសម្ពាធឡើងថ្លៃបន្តិច (Bullish EMA)'
-                  : 'មាននិន្នាការចុះ ឬថេរ (Bearish/Flat EMA)'}
-              </strong>
-              ។ ចុច «ព្យាករណ៍ដោយ Gemini AI» ដើម្បីទទួលការវិភាគស៊ីជម្រៅ។
-            </>
+        <button
+          type="button"
+          onClick={onRunAiAnalysis}
+          disabled={aiLoading}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/25 px-3 py-1.5 text-xs font-semibold text-indigo-100 hover:bg-indigo-500/35 disabled:opacity-60"
+        >
+          {aiLoading ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
           ) : (
-            'សូមចុច «ព្យាករណ៍ដោយ Gemini AI» បន្ទាប់ពីទាញទិន្នន័យ Brent/WTI និង USD/KHR រួច។'
+            <Sparkles className="h-3.5 w-3.5" />
           )}
-        </p>
+          ព្យាករណ៍ដោយ Gemini AI
+        </button>
       </div>
+
+      <p className="mt-2.5 text-xs leading-relaxed text-slate-200">
+        {state.aiRiskAnalysis?.fuelNextRoundForecastKm ? (
+          state.aiRiskAnalysis.fuelNextRoundForecastKm
+        ) : brentEmaTrend ? (
+          <>
+            ផ្អែកលើ Brent (
+            {state.brentOil !== null ? `$${state.brentOil.toFixed(2)}` : '--'}) &
+            WTI ({state.wtiOil !== null ? `$${state.wtiOil.toFixed(2)}` : '--'}) បម្រែបម្រួលក្រាប {state.timeframe.toUpperCase()}{' '}
+            <strong
+              className={
+                brentEmaTrend.diffPct >= 0 ? 'text-rose-300' : 'text-emerald-300'
+              }
+            >
+              {brentEmaTrend.diffPct >= 0 ? '+' : ''}
+              {brentEmaTrend.diffPct.toFixed(2)}%
+            </strong>{' '}
+            រួមជាមួយអត្រា USD/KHR (
+            {effectiveUsdKhr ? `${effectiveUsdKhr.toLocaleString()} ៛` : '--'}) ➔
+            និន្នាការប្រេងជុំបន្ទាប់អាច{' '}
+            <strong>
+              {brentEmaTrend.bull
+                ? 'មានសម្ពាធឡើងថ្លៃបន្តិច (Bullish EMA)'
+                : 'មាននិន្នាការចុះ ឬថេរ (Bearish/Flat EMA)'}
+            </strong>
+            ។ ចុច «ព្យាករណ៍ដោយ Gemini AI» ដើម្បីទទួលការវិភាគស៊ីជម្រៅ។
+          </>
+        ) : (
+          'សូមចុច «ព្យាករណ៍ដោយ Gemini AI» បន្ទាប់ពីទាញទិន្នន័យ Brent/WTI និង USD/KHR រួច។'
+        )}
+      </p>
     </div>
   );
 }

@@ -119,6 +119,8 @@ export interface MarketState {
   khGasoline: number | null;
   khGasolineSuper: number | null;
   khDiesel: number | null;
+  khFuelSource: string | null;
+  khFuelAsOf: string | null;
   brentOil: number | null;
   wtiOil: number | null;
   chartType: 'line' | 'candlestick';
@@ -191,6 +193,8 @@ export const DEFAULT_MARKET_STATE: MarketState = {
   khGasoline: null,
   khGasolineSuper: null,
   khDiesel: null,
+  khFuelSource: null,
+  khFuelAsOf: null,
   brentOil: null,
   wtiOil: null,
   chartType: 'candlestick',
