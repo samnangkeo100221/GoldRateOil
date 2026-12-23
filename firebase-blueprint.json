@@ -259,6 +259,44 @@
         "recordedAtMs",
         "createdAt"
       ]
+    },
+    "TelegramSettings": {
+      "title": "TelegramSettings",
+      "description": "Non-secret Telegram delivery preferences configured by the Owner. Bot tokens are never stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the Owner who updated Telegram settings.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chatId": {
+          "type": "string",
+          "description": "Target Telegram Chat ID or @channel username.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "autoEnabled": {
+          "type": "boolean",
+          "description": "Whether automatic Telegram alerts are enabled."
+        },
+        "autoOnPriceChange": {
+          "type": "boolean",
+          "description": "Whether to send automatically on market price changes."
+        },
+        "autoOnAlert": {
+          "type": "boolean",
+          "description": "Whether to send automatically when a custom price alert triggers."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp of last update."
+        }
+      },
+      "required": ["ownerId", "chatId", "autoEnabled", "autoOnPriceChange", "autoOnAlert", "updatedAt"]
     }
   },
   "firestore": {
@@ -285,6 +323,12 @@
         "$ref": "#/entities/MarketSnapshotHistory"
       },
       "description": "Stores time-series historical snapshots of USD/KHR, gold, and fuel prices ordered by createdAt and recordedAtMs."
+    },
+    "/telegram_settings/{configId}": {
+      "schema": {
+        "$ref": "#/entities/TelegramSettings"
+      },
+      "description": "Stores non-secret Telegram Chat ID and auto-send preferences owned strictly by Admins."
     }
   }
 }

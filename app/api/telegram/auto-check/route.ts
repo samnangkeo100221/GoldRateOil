@@ -3,37 +3,31 @@ import {GoogleGenAI, Type} from '@google/genai';
 import {OHLCPoint} from '@/lib/indicators';
 import {
   buildTelegramReportV10,
+  buildTelegramReportV10Markdown,
+  getTrendEmoji,
   TelegramNewsEntry,
 } from '@/lib/telegram-report';
+import {verifyOwnerRequest} from '@/lib/server-auth';
+import {
+  AutoCheckState,
+  CHAT_ID_PATTERN,
+  getTelegramPublicStatus,
+  getTelegramStore,
+  recordAutoCheckMeta,
+  recordTelegramSendResult,
+  resolveTelegramCredentials,
+  startTelegramBackgroundScheduler,
+} from '@/lib/telegram-config';
 
-export interface AutoCheckState {
-  initialized?: boolean;
-  acledaBuy?: number;
-  acledaSell?: number;
-  nbcRate?: number;
-  interRate?: number;
-  goldAnchorOz?: number;
-  brent?: number;
-  wti?: number;
-  khEa92?: number;
-  khEa95?: number;
-  khDiesel?: number;
-  mocAnnouncementUrl?: string;
-  mocEffectivePeriod?: string;
-  updatedAt?: string;
-}
+export type {AutoCheckState};
 
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-const GOLD_STEP_USD = 50;
 const FOREX_MIN_CHANGE_KHR = 1;
-const OIL_MIN_CHANGE_USD = 1;
 const KH_FUEL_MIN_CHANGE_KHR = 1;
 const MOC_CHECK_INTERVAL_MS = 15 * 60 * 1000;
-
-let memoryState: AutoCheckState = {};
-let lastMocCheckedAt = 0;
+const EXTREME_PCT_COOLDOWN_MS = 30 * 60 * 1000;
 
 async function fetchWithTimeout(
   url: string,
@@ -102,8 +96,9 @@ function fmtDelta(
 ): string {
   if (typeof prev !== 'number') return `${fmtNum(curr, decimals)} ${unit}`;
   const diff = curr - prev;
+  const pct = prev > 0 ? (diff / prev) * 100 : null;
   const sign = diff > 0 ? '+' : '';
-  const icon = diff > 0 ? '🟢' : '🔴';
+  const icon = getTrendEmoji(diff, pct);
   const pre = unit === '$' ? '$' : '';
   const suf = unit === '$' ? '' : ` ${unit}`;
   return `${icon} ${pre}${fmtNum(prev, decimals)}${suf} → ${pre}${fmtNum(curr, decimals)}${suf} (${sign}${diff.toFixed(decimals)}${unit})`;
@@ -496,12 +491,13 @@ async function fetchGoldLive(): Promise<{
 }
 
 async function fetchMocFuel(prevState: AutoCheckState) {
+  const store = getTelegramStore();
   const now = Date.now();
   if (
     prevState.mocAnnouncementUrl &&
     typeof prevState.khEa92 === 'number' &&
     typeof prevState.khDiesel === 'number' &&
-    now - lastMocCheckedAt < MOC_CHECK_INTERVAL_MS
+    now - store.lastMocCheckedAt < MOC_CHECK_INTERVAL_MS
   ) {
     return {
       ea92: prevState.khEa92,
@@ -524,7 +520,7 @@ async function fetchMocFuel(prevState: AutoCheckState) {
       /\{[^{}]*"name":"([^"]*(?:ថ្លៃលក់រាយប្រេងឥន្ធនៈ|ប្រេងឥន្ធនៈនៅតាមស្ថានីយ)[^"]*)"[^{}]*"link":"(https:\/\/moc\.gov\.kh\/[^"]+)"[^{}]*"published_date":"([^"]*)"[^{}]*\}/i
     );
     if (!m) return null;
-    lastMocCheckedAt = now;
+    store.lastMocCheckedAt = now;
 
     const title = m[1];
     const url = m[2];
@@ -739,66 +735,115 @@ async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) 
   return out;
 }
 
-async function sendTelegramText(botToken: string, chatId: string, text: string) {
-  const resp = await fetch(
-    `https://api.telegram.org/bot${botToken}/sendMessage`,
-    {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        chat_id: chatId,
-        text,
-        disable_web_page_preview: true,
-      }),
+async function sendTelegramText(
+  botToken: string,
+  chatId: string,
+  markdownText: string,
+  plainFallback: string
+) {
+  const sendReq = async (text: string, useMarkdown: boolean) => {
+    const payload: Record<string, unknown> = {
+      chat_id: chatId,
+      text,
+      disable_web_page_preview: true,
+    };
+    if (useMarkdown) {
+      payload.parse_mode = 'MarkdownV2';
     }
-  );
-  const json = (await resp.json()) as {ok?: boolean; description?: string};
-  return {ok: Boolean(resp.ok && json?.ok), error: json?.description};
+    const resp = await fetch(
+      `https://api.telegram.org/bot${botToken}/sendMessage`,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload),
+      }
+    );
+    const json = (await resp.json()) as {ok?: boolean; description?: string};
+    return {ok: Boolean(resp.ok && json?.ok), error: json?.description};
+  };
+
+  const first = await sendReq(markdownText, true);
+  if (
+    !first.ok &&
+    typeof first.error === 'string' &&
+    /can't parse entities/i.test(first.error)
+  ) {
+    return sendReq(plainFallback, false);
+  }
+  return first;
 }
 
-function authorize(req: NextRequest): boolean {
+async function isAuthorized(
+  req: NextRequest,
+  requiresPrivilegedAccess: boolean
+): Promise<{ok: boolean; isOwnerOrCron: boolean}> {
   const secret = (process.env.CRON_SECRET || '').trim();
-  if (!secret) return true; // allow when user hasn't set CRON_SECRET yet
   const authHeader = req.headers.get('authorization') || '';
   const urlSecret = new URL(req.url).searchParams.get('secret') || '';
-  return authHeader === `Bearer ${secret}` || urlSecret === secret;
-}
 
-async function handleAutoCheck(
-  req: NextRequest,
-  body: {prevState?: AutoCheckState; chatId?: string; dryRun?: boolean; force?: boolean}
-) {
-  if (!authorize(req)) {
-    return NextResponse.json({ok: false, error: 'Unauthorized'}, {status: 401});
+  if (secret && (authHeader === `Bearer ${secret}` || urlSecret === secret)) {
+    return {ok: true, isOwnerOrCron: true};
   }
 
-  const sp = new URL(req.url).searchParams;
-  const dryRun = body.dryRun ?? sp.get('dryRun') === '1';
-  const force = body.force ?? sp.get('force') === '1';
+  if (authHeader.startsWith('Bearer ')) {
+    const owner = await verifyOwnerRequest(req);
+    if (owner.ok) {
+      return {ok: true, isOwnerOrCron: true};
+    }
+  }
 
-  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
-  const reqChatId = typeof body.chatId === 'string' ? body.chatId.trim() : '';
+  if (secret) {
+    return {ok: false, isOwnerOrCron: false};
+  }
+
+  if (requiresPrivilegedAccess) {
+    return {ok: false, isOwnerOrCron: false};
+  }
+
+  // Allow external cron pingers (cron-job.org / Google Apps Script) when CRON_SECRET is not yet set
+  return {ok: true, isOwnerOrCron: false};
+}
+
+async function runAutoCheckCore(options: {
+  prevState?: AutoCheckState;
+  chatId?: string;
+  dryRun?: boolean;
+  force?: boolean;
+}) {
+  const store = getTelegramStore();
+  const dryRun = Boolean(options.dryRun);
+  const force = Boolean(options.force);
+
+  const creds = resolveTelegramCredentials();
+  const botToken = creds.botToken;
+  const reqChatId =
+    typeof options.chatId === 'string' ? options.chatId.trim() : '';
   const chatId =
-    reqChatId && /^(@[a-zA-Z0-9_]{4,64}|-?[0-9]{5,20})$/.test(reqChatId)
-      ? reqChatId
-      : (process.env.TELEGRAM_CHAT_ID || '').trim();
+    reqChatId && CHAT_ID_PATTERN.test(reqChatId) ? reqChatId : creds.chatId;
 
   if (!dryRun && (!botToken || !chatId)) {
-    return NextResponse.json(
-      {
+    const errMsg =
+      'សូមកំណត់ Telegram Bot Token និង Chat ID ក្នុងផ្ទាំង «កំណត់ Telegram Bot ងាយស្រួល» ឬក្នុង Settings > Secrets ជាមុន។';
+    recordAutoCheckMeta({
+      checkedAt: formatIctNow(),
+      topics: [],
+      error: errMsg,
+    });
+    return {
+      status: 400,
+      payload: {
         ok: false,
         needsSecret: true,
-        error:
-          'សូមកំណត់ TELEGRAM_BOT_TOKEN និង TELEGRAM_CHAT_ID នៅក្នុង Settings > Secrets ជាមុន។',
+        error: errMsg,
+        status: getTelegramPublicStatus(),
       },
-      {status: 400}
-    );
+    };
   }
 
   const prev: AutoCheckState =
-    body.prevState && typeof body.prevState === 'object'
-      ? {...body.prevState}
-      : {...memoryState};
+    options.prevState && typeof options.prevState === 'object'
+      ? {...options.prevState}
+      : {...store.autoCheckState};
   const next: AutoCheckState = {...prev};
   const nowMs = Date.now();
   const isFirst = !prev.initialized;
@@ -821,8 +866,10 @@ async function handleAutoCheck(
   const goldOz = goldData.goldOz;
 
   const messages: Array<{
-    topic: 'summary' | 'forex' | 'gold' | 'fuel';
+    topic: 'summary' | 'forex' | 'gold' | 'gold_extreme' | 'fuel' | 'fuel_extreme';
     triggerNote?: string;
+    urgency?: 'NORMAL' | 'HIGH' | 'EXTREME';
+    volatilityBadge?: string | null;
   }> = [];
 
   if (isFirst || force) {
@@ -841,7 +888,7 @@ async function handleAutoCheck(
     next.initialized = true;
     next.updatedAt = formatIctNow();
 
-    messages.push({topic: 'summary'});
+    messages.push({topic: 'summary', urgency: 'NORMAL'});
   } else {
     // 1. FOREX: strictly > 1 KHR
     const fxDiffs: string[] = [];
@@ -864,36 +911,98 @@ async function handleAutoCheck(
     if (fxDiffs.length > 0) {
       messages.push({
         topic: 'forex',
+        urgency: 'NORMAL',
         triggerNote: `អត្រាប្តូរប្រាក់ប្រែប្រួល (> ${FOREX_MIN_CHANGE_KHR}៛): ${fxDiffs.join(' | ')}`,
       });
     }
 
-    // 2. GOLD: strictly > $50/oz from anchor
+    // 2. GOLD: standard step & EXTREME volatility alert
+    const goldStep = store.goldStepUsd;
+    const goldExtreme = store.goldExtremeStepUsd;
     if (goldOz !== null) {
       if (typeof prev.goldAnchorOz !== 'number') {
         next.goldAnchorOz = goldOz;
       } else {
         const delta = Number((goldOz - prev.goldAnchorOz).toFixed(2));
-        if (Math.abs(delta) > GOLD_STEP_USD) {
+        const absDelta = Math.abs(delta);
+        const pct = prev.goldAnchorOz > 0 ? (delta / prev.goldAnchorOz) * 100 : 0;
+        if (absDelta >= goldExtreme) {
+          messages.push({
+            topic: 'gold_extreme',
+            urgency: 'EXTREME',
+            volatilityBadge: `មាស XAU/USD ${delta > 0 ? '📈 ហក់ឡើងខ្លាំង' : '📉 ធ្លាក់ចុះខ្លាំង'} $${absDelta.toFixed(2)}/oz (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`,
+            triggerNote: `មាសប្រែប្រួលខ្លាំងលើស ±$${goldExtreme}/oz៖ $${fmtNum(prev.goldAnchorOz, 2)} → $${fmtNum(goldOz, 2)} — សូមពិនិត្យ Stop-Loss និងគ្រប់គ្រងហានិភ័យ!`,
+          });
+          next.goldAnchorOz = goldOz;
+          store.lastExtremeGoldAt = nowMs;
+        } else if (absDelta >= goldStep) {
           messages.push({
             topic: 'gold',
-            triggerNote: `មាសប្រែប្រួល ${delta > 0 ? 'ឡើង' : 'ចុះ'} $${Math.abs(delta).toFixed(2)}/oz ($${fmtNum(prev.goldAnchorOz, 2)} → $${fmtNum(goldOz, 2)})`,
+            urgency: 'HIGH',
+            triggerNote: `មាសប្រែប្រួល ${delta > 0 ? 'ឡើង' : 'ចុះ'} $${absDelta.toFixed(2)}/oz (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%) | $${fmtNum(prev.goldAnchorOz, 2)} → $${fmtNum(goldOz, 2)}`,
           });
           next.goldAnchorOz = goldOz;
         }
       }
     }
 
-    // 3. OIL / FUEL: strictly > $1 or > 1 KHR
+    // 3. OIL / FUEL: standard delta & EXTREME volatility ($/bbl OR Brent %)
+    const oilStep = store.oilStepUsd;
+    const oilExtreme = store.oilExtremeStepUsd;
+    const oilExtremePct = store.oilExtremePct;
     const oilDiffs: string[] = [];
-    if (oil.brent !== null && isDiff(oil.brent, prev.brent, OIL_MIN_CHANGE_USD)) {
-      oilDiffs.push(`Brent: ${fmtDelta(prev.brent, oil.brent, 2, '$')}`);
+    let isOilExtreme = false;
+    let oilBadge: string | null = null;
+
+    if (oil.brent !== null && typeof prev.brent === 'number') {
+      const bDiff = Number((oil.brent - prev.brent).toFixed(2));
+      const bPct = prev.brent > 0 ? (bDiff / prev.brent) * 100 : 0;
+      if (Math.abs(bDiff) >= oilExtreme) {
+        isOilExtreme = true;
+        oilBadge = `ប្រេង Brent ${bDiff > 0 ? '📈 ហក់ឡើងខ្លាំង' : '📉 ធ្លាក់ចុះខ្លាំង'} $${Math.abs(bDiff).toFixed(2)}/bbl (${bPct >= 0 ? '+' : ''}${bPct.toFixed(2)}%)`;
+        oilDiffs.push(`Brent: ${fmtDelta(prev.brent, oil.brent, 2, '$')}`);
+        next.brent = oil.brent;
+      } else if (Math.abs(bDiff) >= oilStep) {
+        oilDiffs.push(`Brent: ${fmtDelta(prev.brent, oil.brent, 2, '$')}`);
+        next.brent = oil.brent;
+      }
+    } else if (oil.brent !== null) {
       next.brent = oil.brent;
     }
-    if (oil.wti !== null && isDiff(oil.wti, prev.wti, OIL_MIN_CHANGE_USD)) {
-      oilDiffs.push(`WTI: ${fmtDelta(prev.wti, oil.wti, 2, '$')}`);
+
+    if (oil.wti !== null && typeof prev.wti === 'number') {
+      const wDiff = Number((oil.wti - prev.wti).toFixed(2));
+      const wPct = prev.wti > 0 ? (wDiff / prev.wti) * 100 : 0;
+      if (Math.abs(wDiff) >= oilExtreme) {
+        isOilExtreme = true;
+        oilBadge =
+          oilBadge ||
+          `ប្រេង WTI ${wDiff > 0 ? '📈 ហក់ឡើងខ្លាំង' : '📉 ធ្លាក់ចុះខ្លាំង'} $${Math.abs(wDiff).toFixed(2)}/bbl (${wPct >= 0 ? '+' : ''}${wPct.toFixed(2)}%)`;
+        oilDiffs.push(`WTI: ${fmtDelta(prev.wti, oil.wti, 2, '$')}`);
+        next.wti = oil.wti;
+      } else if (Math.abs(wDiff) >= oilStep) {
+        oilDiffs.push(`WTI: ${fmtDelta(prev.wti, oil.wti, 2, '$')}`);
+        next.wti = oil.wti;
+      }
+    } else if (oil.wti !== null) {
       next.wti = oil.wti;
     }
+
+    // Daily Brent % surge/drop alert (30-min cooldown)
+    if (
+      !isOilExtreme &&
+      typeof oil.brentChangePct === 'number' &&
+      Math.abs(oil.brentChangePct) >= oilExtremePct &&
+      nowMs - store.lastExtremeOilAt >= EXTREME_PCT_COOLDOWN_MS
+    ) {
+      isOilExtreme = true;
+      oilBadge = `ប្រេង Brent ប្រចាំថ្ងៃ ${oil.brentChangePct > 0 ? '📈 ហក់ឡើងខ្លាំង' : '📉 ធ្លាក់ចុះខ្លាំង'} ${oil.brentChangePct >= 0 ? '+' : ''}${oil.brentChangePct.toFixed(2)}%`;
+      oilDiffs.push(
+        `Brent % ថ្ងៃនេះ: ${oil.brentChangePct >= 0 ? '+' : ''}${oil.brentChangePct.toFixed(2)}%`
+      );
+      store.lastExtremeOilAt = nowMs;
+    }
+
     if (oil.khEa92 !== null && isDiff(oil.khEa92, prev.khEa92, KH_FUEL_MIN_CHANGE_KHR)) {
       oilDiffs.push(`សាំង EA92: ${fmtDelta(prev.khEa92, oil.khEa92, 0, '៛')}`);
       next.khEa92 = oil.khEa92;
@@ -910,78 +1019,185 @@ async function handleAutoCheck(
     if (oil.khAsOf) next.mocEffectivePeriod = oil.khAsOf;
 
     if (oilDiffs.length > 0) {
+      if (isOilExtreme) {
+        store.lastExtremeOilAt = nowMs;
+      }
       messages.push({
-        topic: 'fuel',
-        triggerNote: `តម្លៃប្រេងប្រែប្រួល: ${oilDiffs.join(' | ')}`,
+        topic: isOilExtreme ? 'fuel_extreme' : 'fuel',
+        urgency: isOilExtreme ? 'EXTREME' : 'HIGH',
+        volatilityBadge: oilBadge,
+        triggerNote: `${isOilExtreme ? 'តម្លៃប្រេងប្រែប្រួលខ្លាំង' : 'តម្លៃប្រេងប្រែប្រួល'}: ${oilDiffs.join(' | ')}`,
       });
     }
 
     next.updatedAt = formatIctNow();
   }
 
-  let formattedMessages: Array<{topic: string; text: string}> = [];
+  const acledaSellDelta =
+    fx.acledaSell !== null && typeof prev.acledaSell === 'number'
+      ? Number((fx.acledaSell - prev.acledaSell).toFixed(0))
+      : null;
+  const interDelta =
+    fx.interRate !== null && typeof prev.interRate === 'number'
+      ? Number((fx.interRate - prev.interRate).toFixed(2))
+      : null;
+  const goldDelta =
+    goldOz !== null && typeof prev.goldAnchorOz === 'number'
+      ? Number((goldOz - prev.goldAnchorOz).toFixed(2))
+      : null;
+  const goldChangePct =
+    goldDelta !== null && typeof prev.goldAnchorOz === 'number' && prev.goldAnchorOz > 0
+      ? Number(((goldDelta / prev.goldAnchorOz) * 100).toFixed(2))
+      : null;
+  const brentDelta =
+    oil.brent !== null && typeof prev.brent === 'number'
+      ? Number((oil.brent - prev.brent).toFixed(2))
+      : null;
+  const wtiDelta =
+    oil.wti !== null && typeof prev.wti === 'number'
+      ? Number((oil.wti - prev.wti).toFixed(2))
+      : null;
+
+  let formattedMessages: Array<{
+    topic: string;
+    text: string;
+    markdown: string;
+  }> = [];
   if (messages.length > 0) {
     const newsItems = await fetchLiveNewsForReport();
-    formattedMessages = messages.map((m) => ({
-      topic: m.topic,
-      text: buildTelegramReportV10({
+    formattedMessages = messages.map((m) => {
+      const reportInput = {
         acledaBuy: fx.acledaBuy ?? next.acledaBuy ?? null,
         acledaSell: fx.acledaSell ?? next.acledaSell ?? null,
+        acledaSellDelta,
         marketBuy: null,
         marketSell: null,
         interRate: fx.interRate ?? next.interRate ?? null,
+        interDelta,
         goldOz: goldOz ?? next.goldAnchorOz ?? null,
+        goldDelta,
+        goldChangePct,
         khGasoline: oil.khEa92 ?? next.khEa92 ?? null,
         khDiesel: oil.khDiesel ?? next.khDiesel ?? null,
         brentOil: oil.brent ?? next.brent ?? null,
+        brentDelta,
         brentChangePct: oil.brentChangePct,
         wtiOil: oil.wti ?? next.wti ?? null,
+        wtiDelta,
         interSeries: fx.interSeries,
         interOhlc: fx.interOhlc,
         goldSeries: goldData.goldSeries,
         goldOhlc: goldData.goldOhlc,
         newsItems,
         triggerNote: m.triggerNote,
+        urgency: m.urgency,
+        volatilityBadge: m.volatilityBadge,
         nowMs,
-      }),
-    }));
+      };
+      return {
+        topic: m.topic,
+        text: buildTelegramReportV10(reportInput),
+        markdown: buildTelegramReportV10Markdown(reportInput),
+      };
+    });
   }
 
   const sentResults: Array<{topic: string; ok: boolean; error?: string}> = [];
   if (!dryRun && formattedMessages.length > 0) {
     for (const msg of formattedMessages) {
-      const r = await sendTelegramText(botToken, chatId, msg.text);
+      const r = await sendTelegramText(botToken, chatId, msg.markdown, msg.text);
       sentResults.push({topic: msg.topic, ok: r.ok, error: r.error});
     }
-    if (sentResults.some((s) => s.ok)) {
-      memoryState = next;
+    const okCount = sentResults.filter((s) => s.ok).length;
+    if (okCount > 0) {
+      store.autoCheckState = next;
+      recordTelegramSendResult(true, null, okCount);
+    } else {
+      recordTelegramSendResult(false, sentResults[0]?.error || 'Telegram send failed', 0);
     }
   } else if (!dryRun && formattedMessages.length === 0) {
-    memoryState = next;
+    store.autoCheckState = next;
   }
 
-  return NextResponse.json({
-    ok: true,
-    dryRun,
-    marketsOpen: {forex: fxOpen, gold: goldOpen, fuel: fuelOpen},
-    checkedAt: formatIctNow(),
-    current: {
-      forex: {
-        acledaBuy: fx.acledaBuy,
-        acledaSell: fx.acledaSell,
-        acledaAsOf: fx.acledaAsOf,
-        nbcRate: fx.nbcRate,
-        interRate: fx.interRate,
+  const checkedAt = formatIctNow();
+  const triggeredTopics = formattedMessages.map((m) => m.topic);
+  if (!dryRun) {
+    recordAutoCheckMeta({
+      checkedAt,
+      topics: triggeredTopics,
+      error: sentResults.find((s) => !s.ok)?.error ?? null,
+    });
+  }
+
+  return {
+    status: 200,
+    payload: {
+      ok: true,
+      dryRun,
+      marketsOpen: {forex: fxOpen, gold: goldOpen, fuel: fuelOpen},
+      checkedAt,
+      current: {
+        forex: {
+          acledaBuy: fx.acledaBuy,
+          acledaSell: fx.acledaSell,
+          acledaAsOf: fx.acledaAsOf,
+          nbcRate: fx.nbcRate,
+          interRate: fx.interRate,
+        },
+        goldOz,
+        fuel: oil,
       },
-      goldOz,
-      fuel: oil,
+      triggeredCount: formattedMessages.length,
+      triggeredTopics,
+      ...(dryRun ? {previewTexts: formattedMessages} : {}),
+      sentResults,
+      state: next,
+      serverStatus: getTelegramPublicStatus(),
     },
-    triggeredCount: formattedMessages.length,
-    triggeredTopics: formattedMessages.map((m) => m.topic),
-    ...(dryRun ? {previewTexts: formattedMessages} : {}),
-    sentResults,
-    state: next,
+  };
+}
+
+// Start lightweight in-process background auto-check loop (runs every 60s when server is awake)
+startTelegramBackgroundScheduler(async () => {
+  await runAutoCheckCore({dryRun: false, force: false});
+});
+
+async function handleAutoCheck(
+  req: NextRequest,
+  body: {prevState?: AutoCheckState; chatId?: string; dryRun?: boolean; force?: boolean}
+) {
+  const sp = new URL(req.url).searchParams;
+  const dryRun = body.dryRun ?? sp.get('dryRun') === '1';
+  const force = body.force ?? sp.get('force') === '1';
+  const customChatId =
+    typeof body.chatId === 'string' && body.chatId.trim()
+      ? body.chatId.trim()
+      : undefined;
+
+  const authCheck = await isAuthorized(req, Boolean(force || customChatId));
+  if (!authCheck.ok) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: 'សូមចូលគណនី Google (Owner) ឬកំណត់ CRON_SECRET ដើម្បីប្រើប្រាស់មុខងារនេះ។',
+      },
+      {status: 401}
+    );
+  }
+
+  // Ensure background scheduler is registered on first request
+  startTelegramBackgroundScheduler(async () => {
+    await runAutoCheckCore({dryRun: false, force: false});
   });
+
+  const result = await runAutoCheckCore({
+    prevState: body.prevState,
+    chatId: customChatId,
+    dryRun,
+    force,
+  });
+
+  return NextResponse.json(result.payload, {status: result.status});
 }
 
 export async function GET(req: NextRequest) {

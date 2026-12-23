@@ -1,8 +1,16 @@
 'use client';
 
-import React from 'react';
+import React, {useState} from 'react';
 import {User} from 'firebase/auth';
-import {Lock, LogIn, ShieldAlert} from 'lucide-react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  Lock,
+  LogIn,
+  LogOut,
+  ShieldAlert,
+} from 'lucide-react';
 
 interface AdminAuthGuardProps {
   user: User | null;
@@ -13,6 +21,7 @@ interface AdminAuthGuardProps {
   actionTitleKm: string;
   actionTitleEn: string;
   onSignIn: () => void;
+  onSignOut?: () => void;
   onClose?: () => void;
   children: React.ReactNode;
 }
@@ -31,14 +40,41 @@ export default function AdminAuthGuard({
   actionTitleKm,
   actionTitleEn,
   onSignIn,
+  onSignOut,
   onClose,
   children,
 }: AdminAuthGuardProps) {
+  const [copiedHost, setCopiedHost] = useState(false);
   const t = (km: string, en: string) => (lang === 'en' ? en : km);
 
   if (user && isOwner) {
     return <>{children}</>;
   }
+
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
+  const isDomainError = Boolean(
+    authError &&
+      (authError.includes('Authorized domains') ||
+        authError.includes('unauthorized-domain'))
+  );
+  const isPopupError = Boolean(
+    authError &&
+      (authError.includes('Popup') ||
+        authError.includes('popup') ||
+        authError.includes('ត្រូវបានបិទមុនពេលបញ្ចប់'))
+  );
+
+  const handleCopyHost = () => {
+    if (!host) return;
+    navigator.clipboard
+      ?.writeText(host)
+      .then(() => {
+        setCopiedHost(true);
+        setTimeout(() => setCopiedHost(false), 1800);
+      })
+      .catch(() => {});
+  };
 
   return (
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 text-center shadow-lg">
@@ -63,27 +99,54 @@ export default function AdminAuthGuard({
         {!user ? (
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-md mx-auto">
             {t(
-              'សូមចូលគណនី Google របស់ម្ចាស់កម្មវិធី (Owner) ជាមុនសិន ដើម្បីអាចកែតម្រូវអត្រាប្ដូរប្រាក់ដោយដៃ ឬផ្លាស់ប្ដូរការកំណត់ប្រព័ន្ធ។',
-              'Please sign in with the Owner Google account via Firebase Auth to perform manual data overrides or update system settings.'
+              'សូមចូលគណនី Google របស់ម្ចាស់កម្មវិធី (Owner) ជាមុនសិន ដើម្បីអាចកែតម្រូវអត្រាប្ដូរប្រាក់ដោយដៃ ឬផ្លាស់ប្ដូរការកំណត់ប្រព័ន្ធ និង Telegram។',
+              'Please sign in with the Owner Google account via Firebase Auth to perform manual data overrides or update system & Telegram settings.'
             )}
           </p>
         ) : (
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-md mx-auto">
             {t(
-              `គណនីបច្ចុប្បន្ន (${user.email}) មានសិទ្ធិត្រឹមជា «អ្នកមើល (Viewer)» ប៉ុណ្ណោះ។ មានតែគណនីម្ចាស់ (Owner) ទេដែលអាចកែតម្រូវទិន្នន័យដោយដៃ ឬរក្សាទុកការកំណត់រួមបាន។`,
-              `Your account (${user.email}) is registered as a Viewer (Read-Only). Only an authenticated Owner account can override market data or update settings.`
+              `គណនីបច្ចុប្បន្ន (${user.email}) មានសិទ្ធិត្រឹមជា «អ្នកមើល (Viewer)» ប៉ុណ្ណោះ។ សូមចុច «ប្ដូរគណនី Google» ដើម្បីចូលគណនីម្ចាស់ (Owner)។`,
+              `Your account (${user.email}) is registered as a Viewer (Read-Only). Please switch to an authenticated Owner Google account.`
             )}
           </p>
         )}
       </div>
 
       {authError && (
-        <div className="max-w-md mx-auto rounded-lg border border-rose-300 dark:border-rose-700/70 bg-rose-50 dark:bg-rose-950/40 px-3 py-2.5 text-left text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
-          {authError}
+        <div className="max-w-md mx-auto rounded-lg border border-rose-300 dark:border-rose-700/70 bg-rose-50 dark:bg-rose-950/40 px-3 py-2.5 text-left text-xs text-rose-800 dark:text-rose-200 leading-relaxed space-y-2">
+          <div>{authError}</div>
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {isDomainError && host && (
+              <button
+                type="button"
+                onClick={handleCopyHost}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-medium cursor-pointer"
+              >
+                {copiedHost ? (
+                  <Check className="w-3 h-3" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
+                <span>{copiedHost ? t('បានចម្លង!', 'Copied!') : t(`ចម្លង Domain: ${host}`, `Copy ${host}`)}</span>
+              </button>
+            )}
+            {isPopupError && currentUrl && (
+              <a
+                href={currentUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-white text-[11px] font-medium"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>{t('បើកក្នុងផ្ទាំងថ្មី (Chrome/Safari)', 'Open in new tab')}</span>
+              </a>
+            )}
+          </div>
         </div>
       )}
 
-      <div className="flex items-center justify-center gap-2 pt-2">
+      <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
         {onClose && (
           <button
             type="button"
@@ -91,6 +154,18 @@ export default function AdminAuthGuard({
             className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs sm:text-sm font-medium cursor-pointer"
           >
             {t('បិទផ្ទាំងនេះ', 'Close')}
+          </button>
+        )}
+
+        {user && onSignOut && (
+          <button
+            type="button"
+            disabled={authLoading}
+            onClick={onSignOut}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-amber-400 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-200 text-xs sm:text-sm font-medium cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>{t('ប្ដូរគណនី Google', 'Switch Google Account')}</span>
           </button>
         )}
 

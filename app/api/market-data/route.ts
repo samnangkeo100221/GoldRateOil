@@ -1,5 +1,6 @@
 import {NextRequest, NextResponse} from 'next/server';
 import {GoogleGenAI, Type} from '@google/genai';
+import {getTelegramPublicStatus} from '@/lib/telegram-config';
 
 interface MocFuelCacheEntry {
   announcementUrl: string;
@@ -857,13 +858,14 @@ export async function GET(req: NextRequest) {
     };
   }
 
+  const tgStatus = getTelegramPublicStatus();
   const payload: Record<string, unknown> = {
     ok: true,
     scope,
     timestamp: new Date().toISOString(),
     diagnostics,
-    telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN),
-    defaultChatId: process.env.TELEGRAM_CHAT_ID || '',
+    telegramConfigured: tgStatus.configured,
+    defaultChatId: tgStatus.defaultChatId,
   };
 
   if (wantForex) {

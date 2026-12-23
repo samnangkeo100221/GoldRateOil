@@ -246,44 +246,53 @@ export default function LivePriceTickerBar({
                   {item.label}
                 </span>
 
-                {/* Animated tabular numeric price value */}
+                {/* Animated tabular numeric price value (with shimmer skeleton on initial load) */}
                 <span className="relative inline-flex items-baseline gap-0.5 font-mono font-bold tabular-nums text-white overflow-hidden">
-                  <AnimatePresence mode="popLayout" initial={false}>
-                    <motion.span
-                      key={`${item.id}-${item.formatted}`}
-                      initial={
-                        prefersReducedMotion
-                          ? false
-                          : {
-                              opacity: 0,
-                              y: isUp ? 7 : isDown ? -7 : 4,
-                            }
-                      }
-                      animate={{opacity: 1, y: 0}}
-                      exit={
-                        prefersReducedMotion
-                          ? undefined
-                          : {
-                              opacity: 0,
-                              y: isUp ? -7 : isDown ? 7 : -4,
-                            }
-                      }
-                      transition={{duration: 0.2, ease: EASE_OUT_EXPO}}
-                      className={`inline-block ${
-                        hasFlash
-                          ? isUp
-                            ? 'text-emerald-300'
-                            : 'text-rose-300'
-                          : 'text-white'
-                      }`}
-                    >
-                      {item.formatted}
-                    </motion.span>
-                  </AnimatePresence>
-                  {item.unit && (
-                    <span className="text-[9px] font-medium text-slate-400">
-                      {item.unit}
-                    </span>
+                  {item.value === null && item.isRefreshing ? (
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-3 w-12 rounded bg-white/20 animate-pulse align-middle"
+                    />
+                  ) : (
+                    <>
+                      <AnimatePresence mode="popLayout" initial={false}>
+                        <motion.span
+                          key={`${item.id}-${item.formatted}`}
+                          initial={
+                            prefersReducedMotion
+                              ? false
+                              : {
+                                  opacity: 0,
+                                  y: isUp ? 7 : isDown ? -7 : 4,
+                                }
+                          }
+                          animate={{opacity: 1, y: 0}}
+                          exit={
+                            prefersReducedMotion
+                              ? undefined
+                              : {
+                                  opacity: 0,
+                                  y: isUp ? -7 : isDown ? 7 : -4,
+                                }
+                          }
+                          transition={{duration: 0.2, ease: EASE_OUT_EXPO}}
+                          className={`inline-block ${
+                            hasFlash
+                              ? isUp
+                                ? 'text-emerald-300'
+                                : 'text-rose-300'
+                              : 'text-white'
+                          }`}
+                        >
+                          {item.formatted}
+                        </motion.span>
+                      </AnimatePresence>
+                      {item.unit && (
+                        <span className="text-[9px] font-medium text-slate-400">
+                          {item.unit}
+                        </span>
+                      )}
+                    </>
                   )}
                 </span>
 

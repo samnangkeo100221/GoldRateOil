@@ -3,7 +3,7 @@
 ## 1. Data Invariants
 1. **Identity Integrity (`ViewerGrant`)**:
    - Every `/viewer_grants/{userId}` document MUST have `uid == userId`.
-   - Self-registration (`create`) by a regular user MUST set `uid == request.auth.uid`, `role == 'viewer'`, and `status == 'active'`, unless the user is the bootstrapped admin (`samnangkeo100221@gmail.com` with `email_verified == true`), who may create with `role == 'owner'`.
+   - Self-registration (`create`) by a regular user MUST set `uid == request.auth.uid`, `role == 'viewer'`, and `status == 'active'`, unless the user is a bootstrapped admin (`samnangkeo100221@gmail.com` or `documentmy001@gmail.com` with `email_verified == true`), who may create with `role == 'owner'`.
    - Non-admin users can NEVER modify `role` or `status` on `/viewer_grants/{userId}` (preventing self-unrevoking or privilege escalation).
    - Only an Admin (`isAdmin()`) can list `/viewer_grants` or update `status` (`'active'` <-> `'revoked'`) or `role`.
 2. **PII Isolation (`ViewerGrant`)**:
@@ -11,7 +11,9 @@
 3. **Owner-Controlled Market Overrides (`MarketOverride`)**:
    - Only `isAdmin()` can create, update, or delete `/market_overrides/{configId}`.
    - Only active authenticated users (`isAdmin()` or an authenticated user whose `/viewer_grants/$(request.auth.uid)` exists and has `status == 'active'`) can read `/market_overrides/{configId}`. Revoked viewers immediately lose read access.
-4. **Temporal & Schema Integrity**:
+4. **Owner-Only Telegram Delivery Settings (`TelegramSettings`)**:
+   - Only `isAdmin()` can read, create, update, or delete `/telegram_settings/{configId}`. Bot tokens are never stored in Firestore.
+5. **Temporal & Schema Integrity**:
    - All `createdAt` and `updatedAt` fields MUST equal `request.time`.
    - Every string field is bounded by explicit `.size()` and regex checks matching `firebase-blueprint.json`.
 

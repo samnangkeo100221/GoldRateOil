@@ -1,6 +1,7 @@
 'use client';
 
 import React, {useState, useEffect, useCallback, useRef} from 'react';
+import {motion} from 'motion/react';
 import {
   RefreshCw,
   Timer,
@@ -72,7 +73,20 @@ import HistoricalPriceChart from '@/components/HistoricalPriceChart';
 import MacroNewsTicker from '@/components/MacroNewsTicker';
 import LivePriceTickerBar from '@/components/LivePriceTickerBar';
 import TelegramServerAutoCard from '@/components/TelegramServerAutoCard';
-import {buildTelegramReportV10} from '@/lib/telegram-report';
+import TelegramEasySetupCard, {
+  TelegramServerStatus,
+} from '@/components/TelegramEasySetupCard';
+import TelegramCardPreview from '@/components/TelegramCardPreview';
+import {doc, getDoc, setDoc, serverTimestamp} from 'firebase/firestore';
+import {db} from '@/lib/firebase';
+import {
+  buildTelegramPriceAlertCards,
+  buildTelegramReportV10,
+  buildTelegramReportV10Markdown,
+  buildTelegramTargetAlertCards,
+  buildTelegramTestAlertCards,
+  TelegramReportInput,
+} from '@/lib/telegram-report';
 import {
   MarketState,
   DEFAULT_MARKET_STATE,
@@ -742,6 +756,8 @@ export default function MarketDashboard() {
   // Telegram API Sender State
   const [telegramConfigured, setTelegramConfigured] = useState(false);
   const [telegramChatId, setTelegramChatId] = useState('');
+  const [telegramServerStatus, setTelegramServerStatus] =
+    useState<TelegramServerStatus | null>(null);
   const [isSendingTelegram, setIsSendingTelegram] = useState(false);
   const [telegramSendStatus, setTelegramSendStatus] = useState<string>('');
 
@@ -855,7 +871,111 @@ export default function MarketDashboard() {
     toggleUserRole,
     removeViewerGrant,
     saveSharedMarketOverrides,
+    getIdToken,
   } = useMarketAccess(handleSharedOverrides);
+
+  const handleTelegramStatusUpdate = useCallback(
+    (status: TelegramServerStatus) => {
+      setTelegramServerStatus(status);
+      setTelegramConfigured(status.configured);
+      if (status.defaultChatId) {
+        setTelegramChatId((prev) => prev || status.defaultChatId);
+      }
+    },
+    []
+  );
+
+  // Fetch Telegram server status on mount so Easy Setup & 24/7 card display live status immediately
+  useEffect(() => {
+    let active = true;
+    fetch('/api/telegram/config', {cache: 'no-store'})
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data?.ok) return;
+        handleTelegramStatusUpdate(data as TelegramServerStatus);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [handleTelegramStatusUpdate]);
+
+  // Hydrate non-secret Telegram settings from Firestore (/telegram_settings/default) for Owner
+  const ownerUidForTg = isOwner && user?.uid ? user.uid : '';
+  useEffect(() => {
+    if (!ownerUidForTg) return;
+    let active = true;
+    getDoc(doc(db, 'telegram_settings', 'default'))
+      .then((snap) => {
+        if (!active || !snap.exists()) return;
+        const d = snap.data() as {
+          chatId?: string;
+          autoEnabled?: boolean;
+          autoOnPriceChange?: boolean;
+          autoOnAlert?: boolean;
+        };
+        if (d.chatId) {
+          setTelegramChatId((prev) => prev || d.chatId || '');
+        }
+        updateState((prev) => ({
+          ...prev,
+          telegramChatId: prev.telegramChatId || d.chatId || '',
+          autoTelegramEnabled:
+            typeof d.autoEnabled === 'boolean'
+              ? d.autoEnabled
+              : prev.autoTelegramEnabled,
+          autoTelegramOnPriceChange:
+            typeof d.autoOnPriceChange === 'boolean'
+              ? d.autoOnPriceChange
+              : prev.autoTelegramOnPriceChange,
+          autoTelegramOnAlert:
+            typeof d.autoOnAlert === 'boolean'
+              ? d.autoOnAlert
+              : prev.autoTelegramOnAlert,
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [ownerUidForTg, updateState]);
+
+  const saveTelegramPrefsToFirestore = useCallback(
+    async (overrides?: {
+      chatId?: string;
+      autoEnabled?: boolean;
+      autoOnPriceChange?: boolean;
+      autoOnAlert?: boolean;
+    }) => {
+      if (!isOwner || !user?.uid) return;
+      const curr = stateRef.current;
+      const safeChatId = (
+        overrides?.chatId ??
+        curr.telegramChatId ??
+        telegramChatId ??
+        ''
+      )
+        .trim()
+        .slice(0, 80);
+      try {
+        await setDoc(doc(db, 'telegram_settings', 'default'), {
+          ownerId: user.uid,
+          chatId: safeChatId,
+          autoEnabled:
+            overrides?.autoEnabled ?? Boolean(curr.autoTelegramEnabled),
+          autoOnPriceChange:
+            overrides?.autoOnPriceChange ??
+            Boolean(curr.autoTelegramOnPriceChange),
+          autoOnAlert:
+            overrides?.autoOnAlert ?? Boolean(curr.autoTelegramOnAlert),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // non-blocking; local state still works
+      }
+    },
+    [isOwner, user, telegramChatId]
+  );
 
   // Subscribe to real-time Firestore feed (/market_feeds/current) for active viewers & owners
   const activeUid = user?.uid || '';
@@ -921,7 +1041,12 @@ export default function MarketDashboard() {
 
   // Automatic background dispatcher to Telegram Channel / Chat ID (with 60s per-key anti-spam cooldown)
   const dispatchAutoTelegram = useCallback(
-    async (message: string, reasonKey: string) => {
+    async (
+      message: string,
+      reasonKey: string,
+      options?: {parseMode?: 'MarkdownV2' | 'HTML' | 'PLAIN'; plainFallback?: string}
+    ) => {
+      if (!user || !isOwner) return;
       const curr = stateRef.current;
       if (!curr.autoTelegramEnabled) return;
       const targetChatId = (curr.telegramChatId || '').trim() || telegramChatId.trim();
@@ -931,12 +1056,18 @@ export default function MarketDashboard() {
       lastTelegramSentRef.current[reasonKey] = nowMsTs;
 
       try {
+        const idToken = await getIdToken();
         const resp = await fetch('/api/telegram/send', {
           method: 'POST',
-          headers: {'Content-Type': 'application/json'},
+          headers: {
+            'Content-Type': 'application/json',
+            ...(idToken ? {Authorization: `Bearer ${idToken}`} : {}),
+          },
           body: JSON.stringify({
             chatId: targetChatId,
             message,
+            ...(options?.parseMode ? {parseMode: options.parseMode} : {}),
+            ...(options?.plainFallback ? {plainFallback: options.plainFallback} : {}),
           }),
         });
         const data = await resp.json();
@@ -949,7 +1080,7 @@ export default function MarketDashboard() {
         // Silent background failure so market polling is never interrupted
       }
     },
-    [telegramChatId]
+    [telegramChatId, user, isOwner, getIdToken]
   );
 
   // Check user-configured Price Alerts for a single independently updated asset
@@ -1017,7 +1148,14 @@ export default function MarketDashboard() {
               KH_GASOLINE: 'សាំងកម្ពុជា',
               BRENT_OIL: 'ប្រេងឆៅ Brent ($/bbl)',
             };
-            const alertText = `🚨 [ជូនដំណឹងអាសន្នតម្លៃទីផ្សារ]\n• ទ្រព្យ៖ ${labelMap[a.asset] || a.asset}\n• តម្លៃបច្ចុប្បន្ន៖ ${val.toLocaleString()}\n• លក្ខខណ្ឌដាស់តឿន៖ ${a.cond === 'ABOVE' ? '≥' : '≤'} ${a.target.toLocaleString()}\n• កាលបរិច្ឆេទ៖ ${dateTimeStr}`;
+            const cards = buildTelegramTargetAlertCards({
+              assetLabel: labelMap[a.asset] || a.asset,
+              currentValue: val.toLocaleString(),
+              conditionLabel: a.cond === 'ABOVE' ? '≥' : '≤',
+              targetValue: a.target.toLocaleString(),
+              direction: a.cond === 'ABOVE' ? 'ABOVE' : 'BELOW',
+              timestamp: dateTimeStr,
+            });
             showToast(
               `🔔 ដាស់តឿនតម្លៃ៖ ${labelMap[a.asset] || a.asset} ដល់ ${val.toLocaleString()} (${a.cond === 'ABOVE' ? '≥' : '≤'} ${a.target.toLocaleString()}) · ${dateTimeStr}`,
               'warn'
@@ -1026,7 +1164,10 @@ export default function MarketDashboard() {
               currentState.autoTelegramEnabled &&
               currentState.autoTelegramOnAlert
             ) {
-              void dispatchAutoTelegram(alertText, `alert_${a.id}`);
+              void dispatchAutoTelegram(cards.markdown, `alert_${a.id}`, {
+                parseMode: 'MarkdownV2',
+                plainFallback: cards.plain,
+              });
             }
           }
         } else {
@@ -1247,10 +1388,35 @@ export default function MarketDashboard() {
                     prev.autoTelegramEnabled &&
                     prev.autoTelegramOnPriceChange
                   ) {
-                    void dispatchAutoTelegram(
-                      `💱 [អាប់ដេតអត្រាប្តូរប្រាក់ USD/KHR]\n• ការប្រែប្រួល៖ ${deltaSummary}\n• ACLEDA: ទិញ ${nextSnapshot.acledaBuy ?? '--'} | លក់ ${nextSnapshot.acledaSell ?? '--'} ៛\n• Forex អន្តរជាតិ: ${nextSnapshot.interRate !== null ? nextSnapshot.interRate.toFixed(2) : '--'} ៛\n• កាលបរិច្ឆេទ៖ ${fullDateTime}`,
-                      'price_forex'
-                    );
+                    const fxPct =
+                      prev.interRate && prev.interRate > 0 && interDelta !== null
+                        ? (interDelta / prev.interRate) * 100
+                        : null;
+                    const fxCards = buildTelegramPriceAlertCards({
+                      asset: 'forex',
+                      title: 'អាប់ដេតអត្រាប្តូរប្រាក់ USD/KHR',
+                      deltaSummary,
+                      primaryDelta,
+                      pctChange: fxPct,
+                      metrics: [
+                        {
+                          label: 'ACLEDA',
+                          value: `ទិញ ${nextSnapshot.acledaBuy ?? '--'} | លក់ ${nextSnapshot.acledaSell ?? '--'} ៛`,
+                        },
+                        {
+                          label: 'Forex អន្តរជាតិ',
+                          value:
+                            nextSnapshot.interRate !== null
+                              ? `${nextSnapshot.interRate.toFixed(2)} ៛`
+                              : '--',
+                        },
+                      ],
+                      timestamp: fullDateTime,
+                    });
+                    void dispatchAutoTelegram(fxCards.markdown, 'price_forex', {
+                      parseMode: 'MarkdownV2',
+                      plainFallback: fxCards.plain,
+                    });
                   }
                 } else if (!silent && forceUpdate) {
                   showToast(
@@ -1318,10 +1484,33 @@ export default function MarketDashboard() {
                     const estTael =
                       (data.goldOz / 31.1035) * 37.5 +
                       (prev.khGoldPremiumPerTael || 0);
-                    void dispatchAutoTelegram(
-                      `🥇 [អាប់ដេតតម្លៃមាស XAU/USD]\n• ការប្រែប្រួល៖ ${deltaSummary}\n• មាសពិភពលោក៖ $${data.goldOz.toFixed(2)} / oz\n• ប៉ាន់ស្មានកម្ពុជា៖ $${estTael.toFixed(2)} / តម្លឹង\n• កាលបរិច្ឆេទ៖ ${fullDateTime}`,
-                      'price_gold'
-                    );
+                    const goldPct =
+                      prev.goldOz && prev.goldOz > 0
+                        ? (goldDelta / prev.goldOz) * 100
+                        : null;
+                    const goldCards = buildTelegramPriceAlertCards({
+                      asset: 'gold',
+                      title: 'អាប់ដេតតម្លៃមាស XAU/USD',
+                      deltaSummary,
+                      primaryDelta: goldDelta,
+                      pctChange: goldPct,
+                      urgency: Math.abs(goldDelta) >= 100 ? 'EXTREME' : Math.abs(goldDelta) >= 50 ? 'HIGH' : 'NORMAL',
+                      metrics: [
+                        {
+                          label: 'មាសពិភពលោក',
+                          value: `$${data.goldOz.toFixed(2)} / oz`,
+                        },
+                        {
+                          label: 'ប៉ាន់ស្មានកម្ពុជា',
+                          value: `$${estTael.toFixed(2)} / តម្លឹង`,
+                        },
+                      ],
+                      timestamp: fullDateTime,
+                    });
+                    void dispatchAutoTelegram(goldCards.markdown, 'price_gold', {
+                      parseMode: 'MarkdownV2',
+                      plainFallback: goldCards.plain,
+                    });
                   }
                 } else if (!silent && forceUpdate) {
                   showToast(`បានអាប់ដេតតម្លៃមាស · ${fullDateTime}`, 'success');
@@ -1470,10 +1659,38 @@ export default function MarketDashboard() {
                     prev.autoTelegramEnabled &&
                     prev.autoTelegramOnPriceChange
                   ) {
-                    void dispatchAutoTelegram(
-                      `⛽ [អាប់ដេតតម្លៃប្រេងឥន្ធនៈ]\n• ការប្រែប្រួល៖ ${deltaSummary}\n• Brent: ${nextSnapshot.brentOil !== null ? `$${nextSnapshot.brentOil.toFixed(2)}` : '--'} | WTI: ${nextSnapshot.wtiOil !== null ? `$${nextSnapshot.wtiOil.toFixed(2)}` : '--'}\n• កម្ពុជា: សាំង ${nextSnapshot.khGasoline !== null ? `${nextSnapshot.khGasoline.toLocaleString()}៛` : '--'} | ម៉ាស៊ូត ${nextSnapshot.khDiesel !== null ? `${nextSnapshot.khDiesel.toLocaleString()}៛` : '--'}\n• កាលបរិច្ឆេទ៖ ${fullDateTime}`,
-                      'price_fuel'
-                    );
+                    const brentPct =
+                      prev.brentOil && prev.brentOil > 0 && brentDelta !== null
+                        ? (brentDelta / prev.brentOil) * 100
+                        : null;
+                    const fuelCards = buildTelegramPriceAlertCards({
+                      asset: 'fuel',
+                      title: 'អាប់ដេតតម្លៃប្រេងឥន្ធនៈ',
+                      deltaSummary,
+                      primaryDelta,
+                      pctChange: brentPct,
+                      urgency:
+                        brentDelta !== null && Math.abs(brentDelta) >= 3
+                          ? 'EXTREME'
+                          : brentDelta !== null && Math.abs(brentDelta) >= 1
+                            ? 'HIGH'
+                            : 'NORMAL',
+                      metrics: [
+                        {
+                          label: 'Brent / WTI',
+                          value: `${nextSnapshot.brentOil !== null ? `$${nextSnapshot.brentOil.toFixed(2)}` : '--'} | ${nextSnapshot.wtiOil !== null ? `$${nextSnapshot.wtiOil.toFixed(2)}` : '--'}`,
+                        },
+                        {
+                          label: 'កម្ពុជា',
+                          value: `សាំង ${nextSnapshot.khGasoline !== null ? `${nextSnapshot.khGasoline.toLocaleString()}៛` : '--'} | ម៉ាស៊ូត ${nextSnapshot.khDiesel !== null ? `${nextSnapshot.khDiesel.toLocaleString()}៛` : '--'}`,
+                        },
+                      ],
+                      timestamp: fullDateTime,
+                    });
+                    void dispatchAutoTelegram(fuelCards.markdown, 'price_fuel', {
+                      parseMode: 'MarkdownV2',
+                      plainFallback: fuelCards.plain,
+                    });
                   }
                 } else if (!silent && forceUpdate) {
                   showToast(`បានអាប់ដេតតម្លៃប្រេង · ${fullDateTime}`, 'success');
@@ -2576,8 +2793,8 @@ export default function MarketDashboard() {
       ? totalFuelKhr / activeUsdRate
       : null;
 
-  // Telegram report text matching V10.1 structured Khmer layout
-  const buildTelegramText = () => {
+  // Shared report payload for Telegram Rich MarkdownV2 Card & Plain Text preview
+  const buildTelegramReportInput = (): TelegramReportInput => {
     const brentChangePct =
       state.brentSeries.length >= 2 && state.brentSeries[0] > 0
         ? Number(
@@ -2603,7 +2820,7 @@ export default function MarketDashboard() {
       };
     });
 
-    return buildTelegramReportV10({
+    return {
       acledaBuy: state.acledaBuy,
       acledaSell: state.acledaSell,
       marketBuy: state.marketBuy,
@@ -2621,15 +2838,22 @@ export default function MarketDashboard() {
       goldSeries: state.goldSeries,
       goldOhlc: state.goldOhlc,
       newsItems: mappedNews,
-    });
+    };
   };
 
+  const buildTelegramText = () => buildTelegramReportV10(buildTelegramReportInput());
+  const buildTelegramMarkdown = () =>
+    buildTelegramReportV10Markdown(buildTelegramReportInput());
+
   // Send real Telegram message via server route /api/telegram/send
-  const handleSendTelegramMessage = async (customText?: string) => {
+  const handleSendTelegramMessage = async (
+    customText?: string,
+    options?: {parseMode?: 'MarkdownV2' | 'HTML' | 'PLAIN'; plainFallback?: string}
+  ) => {
     const targetChat = (state.telegramChatId || telegramChatId || '').trim();
     if (/^[0-9]{6,15}:[A-Za-z0-9_-]{15,}$/.test(targetChat)) {
       const msg =
-        'អ្នកបានដាក់ Bot Token ក្នុងប្រអប់ Chat ID! សូមដាក់ Chat ID (ឧ. -100123456789 ឬ @channel_name) ជំនួសវិញ។';
+        'អ្នកបានដាក់ Bot Token ក្នុងប្រអប់ Chat ID! សូមចុច «ផ្លាស់ទីទៅប្រអប់ Bot Token» ឬបំពេញ Chat ID (ឧ. -100123456789 ឬ @channel_name)។';
       setTelegramSendStatus(msg);
       showToast(msg, 'warn');
       return;
@@ -2637,12 +2861,25 @@ export default function MarketDashboard() {
     setIsSendingTelegram(true);
     setTelegramSendStatus('កំពុងបញ្ជូនសារទៅកាន់ Telegram API...');
     try {
+      const idToken = await getIdToken();
+      const isDefaultReport = !customText;
+      const messageToSend = isDefaultReport ? buildTelegramMarkdown() : customText;
+      const parseMode = isDefaultReport ? 'MarkdownV2' : options?.parseMode;
+      const plainFallback = isDefaultReport
+        ? buildTelegramText()
+        : options?.plainFallback;
+
       const resp = await fetch('/api/telegram/send', {
         method: 'POST',
-        headers: {'Content-Type': 'application/json'},
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? {Authorization: `Bearer ${idToken}`} : {}),
+        },
         body: JSON.stringify({
           chatId: targetChat,
-          message: customText || buildTelegramText(),
+          message: messageToSend,
+          ...(parseMode ? {parseMode} : {}),
+          ...(plainFallback ? {plainFallback} : {}),
         }),
       });
       const data = await resp.json();
@@ -2650,6 +2887,12 @@ export default function MarketDashboard() {
         const msg = `បានបញ្ជូនសារទៅកាន់ Telegram (${data.chatId}) ដោយជោគជ័យ (Message ID: ${data.messageId})`;
         setTelegramSendStatus(msg);
         showToast(msg, 'success');
+        void fetch('/api/telegram/config', {cache: 'no-store'})
+          .then((r) => (r.ok ? r.json() : null))
+          .then((st) => {
+            if (st?.ok) handleTelegramStatusUpdate(st as TelegramServerStatus);
+          })
+          .catch(() => {});
       } else {
         const errMsg = data?.error || 'មិនអាចផ្ញើសារទៅ Telegram បានទេ។';
         setTelegramSendStatus(errMsg);
@@ -3510,6 +3753,54 @@ export default function MarketDashboard() {
             : 'max-w-7xl'
         }`}
       >
+        {/* Subtle Live Fetch Progress Bar */}
+        {isRefreshing && (
+          <div
+            aria-label={t('កំពុងទាញយកទិន្នន័យទីផ្សារ...', 'Refreshing live market data...')}
+            className="h-1 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800/80"
+          >
+            <motion.div
+              className="h-full w-1/3 rounded-full bg-gradient-to-r from-blue-500 via-sky-400 to-emerald-400"
+              initial={{x: '-100%'}}
+              animate={{x: '320%'}}
+              transition={{duration: 1.25, repeat: Infinity, ease: 'easeInOut'}}
+            />
+          </div>
+        )}
+
+        {/* Initial Market Data Loading Skeleton (shown briefly until first live quotes arrive) */}
+        {isRefreshing &&
+          state.interRate === null &&
+          state.goldOz === null &&
+          state.brentOil === null &&
+          state.activePage !== 'info' && (
+            <div
+              aria-busy="true"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5"
+            >
+              {Array.from({length: 4}).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5 shadow-sm"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="h-3 w-20 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
+                    <div className="h-4 w-4 rounded bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
+                  </div>
+                  <div className="h-7 w-28 rounded-md bg-slate-200 dark:bg-slate-800 animate-pulse" />
+                  <div className="h-2.5 w-36 rounded bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
+                </div>
+              ))}
+            </div>
+          )}
+
+        <motion.div
+          key={state.activePage}
+          initial={{opacity: 0, y: 8}}
+          animate={{opacity: 1, y: 0}}
+          transition={{duration: 0.22, ease: [0.16, 1, 0.3, 1]}}
+          className="space-y-5"
+        >
         {/* Compact Single-Countdown Market Bar (Open/Close Schedule Cards Auto-Hidden by Default) */}
         {state.activePage !== 'info' &&
           (() => {
@@ -5411,104 +5702,43 @@ export default function MarketDashboard() {
                     </button>
                   </div>
 
-                  {/* Server Telegram Bot Connection Status & Chat ID Input (Gated by AdminAuthGuard) */}
+                  {/* Server Telegram Bot Easy Setup & Auto-Send (Gated by AdminAuthGuard) */}
                   <AdminAuthGuard
                     user={user}
                     isOwner={isOwner}
                     authLoading={authLoading}
                     authError={authError}
                     lang={lang}
-                    actionTitleKm="តម្រូវឱ្យមានសិទ្ធិគណនីម្ចាស់ (Owner) ដើម្បីបញ្ជូនសារទៅ Telegram"
-                    actionTitleEn="Owner Authentication Required to Broadcast to Telegram"
+                    actionTitleKm="តម្រូវឱ្យមានសិទ្ធិគណនីម្ចាស់ (Owner) ដើម្បីកំណត់ និងបញ្ជូនសារទៅ Telegram"
+                    actionTitleEn="Owner Authentication Required to Configure Telegram"
                     onSignIn={signInWithGoogle}
+                    onSignOut={signOutUser}
                   >
-                    <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs pb-2 border-b border-slate-200 dark:border-slate-700/70">
-                        <span className="text-slate-600 dark:text-slate-300">
-                          ១. Server Secret <code className="font-mono">TELEGRAM_BOT_TOKEN</code>:
-                        </span>
-                        <span
-                          className={`font-semibold inline-flex items-center gap-1 ${
-                            telegramConfigured
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-amber-600 dark:text-amber-400'
-                          }`}
-                        >
-                          {telegramConfigured ? (
-                            <>
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>បានភ្ជាប់នៅលើ Server</span>
-                            </>
-                          ) : (
-                            <>
-                              <AlertTriangle className="w-3.5 h-3.5" />
-                              <span>ដាក់ក្នុង Settings &gt; Secrets ឬ Vercel Env</span>
-                            </>
-                          )}
-                        </span>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="telegramChatIdInput"
-                          className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
-                        >
-                          ២. បញ្ចូល Telegram Chat ID ឬ Channel (មិនមែន Bot Token ទេ!)
-                        </label>
-                        <div className="flex flex-col sm:flex-row gap-2">
-                          <input
-                            id="telegramChatIdInput"
-                            type="text"
-                            value={state.telegramChatId || telegramChatId}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              setTelegramChatId(val);
-                              updateState((prev) => ({
-                                ...prev,
-                                telegramChatId: val,
-                              }));
-                            }}
-                            placeholder="ឧ. -100123456789 ឬ 123456789 ឬ @mychannel"
-                            className={`flex-1 px-3 py-2 rounded-lg border bg-white dark:bg-slate-900 text-xs sm:text-sm font-mono ${
-                              /^[0-9]{6,15}:[A-Za-z0-9_-]{15,}$/.test(
-                                (state.telegramChatId || telegramChatId || '').trim()
-                              )
-                                ? 'border-rose-500 ring-1 ring-rose-500'
-                                : 'border-slate-300 dark:border-slate-700'
-                            }`}
-                          />
-                          <button
-                            type="button"
-                            disabled={isSendingTelegram}
-                            onClick={() => handleSendTelegramMessage()}
-                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs sm:text-sm font-medium cursor-pointer whitespace-nowrap"
-                          >
-                            <Send className="w-3.5 h-3.5" />
-                            <span>
-                              {isSendingTelegram
-                                ? 'កំពុងផ្ញើ...'
-                                : 'ផ្ញើទៅ Telegram ឥឡូវនេះ'}
-                            </span>
-                          </button>
-                        </div>
-                        {/^[0-9]{6,15}:[A-Za-z0-9_-]{15,}$/.test(
-                          (state.telegramChatId || telegramChatId || '').trim()
-                        ) ? (
-                          <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
-                            ⚠️ អ្នកបានដាក់ Bot Token ចូលក្នុងប្រអប់ Chat ID ហើយ! សូមលុបចេញ រួចដាក់តែ Chat ID (ឧ. -100123456789) ឬ @channel_name។ ចំណែក Bot Token ត្រូវដាក់ក្នុង Settings &gt; Secrets (ឬ Vercel Environment Variables)។
-                          </p>
-                        ) : (
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            សម្រាប់ Channel/Group ត្រូវ Add Bot ជា Admin ជាមុនសិន។ កុំដាក់ Bot Token ក្នុងប្រអប់នេះ — Token រក្សាទុកសម្ងាត់ក្នុង Server Secrets / Vercel Env Vars ប៉ុណ្ណោះ។
-                          </p>
-                        )}
-                      </div>
+                    <div className="space-y-3">
+                      <TelegramEasySetupCard
+                        chatId={state.telegramChatId || telegramChatId}
+                        serverStatus={telegramServerStatus}
+                        onChatIdChange={(val) => {
+                          setTelegramChatId(val);
+                          updateState((prev) => ({
+                            ...prev,
+                            telegramChatId: val,
+                          }));
+                        }}
+                        onStatusUpdate={handleTelegramStatusUpdate}
+                        onSaveFirestorePrefs={(savedChat) =>
+                          void saveTelegramPrefsToFirestore({chatId: savedChat})
+                        }
+                        onSendTest={() => handleSendTelegramMessage()}
+                        isSending={isSendingTelegram}
+                        getIdToken={getIdToken}
+                      />
 
                       {/* Automatic Telegram Market Reporting & Emergency Alert Settings */}
-                      <div className="pt-2.5 border-t border-slate-200 dark:border-slate-700/80 space-y-2.5 text-xs">
+                      <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 space-y-2.5 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-semibold text-slate-800 dark:text-slate-100">
-                            ផ្ញើរបាយការណ៍ និងជូនដំណឹងអាសន្នដោយស្វ័យប្រវត្តិ (Auto Telegram)
+                            ផ្ញើរបាយការណ៍ និងជូនដំណឹងអាសន្នដោយស្វ័យប្រវត្តិ (Browser Auto)
                           </span>
                           <button
                             type="button"
@@ -5518,6 +5748,9 @@ export default function MarketDashboard() {
                                 ...prev,
                                 autoTelegramEnabled: next,
                               }));
+                              void saveTelegramPrefsToFirestore({
+                                autoEnabled: next,
+                              });
                               showToast(
                                 next
                                   ? 'បានបើកការផ្ញើសារទៅ Telegram ដោយស្វ័យប្រវត្តិ'
@@ -5542,12 +5775,16 @@ export default function MarketDashboard() {
                             <input
                               type="checkbox"
                               checked={state.autoTelegramOnPriceChange}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                const checked = e.target.checked;
                                 updateState((prev) => ({
                                   ...prev,
-                                  autoTelegramOnPriceChange: e.target.checked,
-                                }))
-                              }
+                                  autoTelegramOnPriceChange: checked,
+                                }));
+                                void saveTelegramPrefsToFirestore({
+                                  autoOnPriceChange: checked,
+                                });
+                              }}
                               className="rounded border-slate-400"
                             />
                             <span>
@@ -5558,12 +5795,16 @@ export default function MarketDashboard() {
                             <input
                               type="checkbox"
                               checked={state.autoTelegramOnAlert}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                const checked = e.target.checked;
                                 updateState((prev) => ({
                                   ...prev,
-                                  autoTelegramOnAlert: e.target.checked,
-                                }))
-                              }
+                                  autoTelegramOnAlert: checked,
+                                }));
+                                void saveTelegramPrefsToFirestore({
+                                  autoOnAlert: checked,
+                                });
+                              }}
                               className="rounded border-slate-400"
                             />
                             <span>
@@ -5576,34 +5817,54 @@ export default function MarketDashboard() {
                           <button
                             type="button"
                             disabled={isSendingTelegram}
-                            onClick={() =>
-                              handleSendTelegramMessage(
-                                `🚨 [សាកល្បងជូនដំណឹងអាសន្ន Telegram]\n• អត្រា ACLEDA: ទិញ ${state.acledaBuy ?? '--'} | លក់ ${state.acledaSell ?? '--'} ៛\n• មាស XAU/USD: ${state.goldOz !== null ? `$${state.goldOz.toFixed(2)}/oz` : '--'}\n• ប្រេងកម្ពុជា: សាំង ${state.khGasoline ?? '--'}៛ | ម៉ាស៊ូត ${state.khDiesel ?? '--'}៛\n• កាលបរិច្ឆេទ៖ ${formatFullDateTime(new Date())}`
-                              )
-                            }
+                            onClick={() => {
+                              const cards = buildTelegramTestAlertCards({
+                                acledaBuy: state.acledaBuy,
+                                acledaSell: state.acledaSell,
+                                goldOz: state.goldOz,
+                                khGasoline: state.khGasoline,
+                                khDiesel: state.khDiesel,
+                                timestamp: formatFullDateTime(new Date()),
+                              });
+                              void handleSendTelegramMessage(cards.markdown, {
+                                parseMode: 'MarkdownV2',
+                                plainFallback: cards.plain,
+                              });
+                            }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 font-semibold cursor-pointer"
                           >
                             <BellRing className="w-3.5 h-3.5" />
                             <span>សាកល្បងផ្ញើជូនដំណឹងអាសន្នទៅ Telegram</span>
                           </button>
                         </div>
-                      </div>
 
-                      {telegramSendStatus && (
-                        <div className="text-xs text-slate-600 dark:text-slate-300">
-                          លទ្ធផល៖ {telegramSendStatus}
-                        </div>
-                      )}
+                        {telegramSendStatus && (
+                          <div className="text-xs text-slate-600 dark:text-slate-300">
+                            លទ្ធផល៖ {telegramSendStatus}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </AdminAuthGuard>
 
                   <TelegramServerAutoCard
                     chatId={state.telegramChatId || telegramChatId}
+                    serverStatus={telegramServerStatus}
+                    onStatusUpdate={handleTelegramStatusUpdate}
+                    getIdToken={getIdToken}
                   />
 
-                  <pre className="whitespace-pre-wrap text-xs leading-relaxed p-4 rounded-xl bg-slate-900 text-emerald-300 border border-slate-800 font-mono tabular-nums overflow-x-auto">
-                    {buildTelegramText()}
-                  </pre>
+                  <TelegramCardPreview
+                    reportInput={buildTelegramReportInput()}
+                    onCopy={(fmt) =>
+                      showToast(
+                        fmt === 'markdown'
+                          ? 'បានចម្លងទម្រង់ MarkdownV2 រួចរាល់'
+                          : 'បានចម្លងសាររបាយការណ៍រួចរាល់',
+                        'success'
+                      )
+                    }
+                  />
                 </div>
 
                 <div className="space-y-3">
@@ -5941,11 +6202,20 @@ export default function MarketDashboard() {
                             {triggered && cur !== null && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  handleSendTelegramMessage(
-                                    `🔔 [ការដាស់តឿនតម្លៃគោលដៅ]\nទ្រព្យ: ${assetLabels[a.asset]}\nលក្ខខណ្ឌ: ${a.cond === 'ABOVE' ? '≥' : '≤'} ${a.target}\nតម្លៃបច្ចុប្បន្ន: ${cur.toFixed(2)}`
-                                  )
-                                }
+                                onClick={() => {
+                                  const cards = buildTelegramTargetAlertCards({
+                                    assetLabel: assetLabels[a.asset],
+                                    currentValue: cur.toFixed(2),
+                                    conditionLabel: a.cond === 'ABOVE' ? '≥' : '≤',
+                                    targetValue: String(a.target),
+                                    direction: a.cond === 'ABOVE' ? 'ABOVE' : 'BELOW',
+                                    timestamp: formatFullDateTime(new Date()),
+                                  });
+                                  void handleSendTelegramMessage(cards.markdown, {
+                                    parseMode: 'MarkdownV2',
+                                    plainFallback: cards.plain,
+                                  });
+                                }}
                                 className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline text-xs font-medium cursor-pointer"
                               >
                                 <Send className="w-3 h-3" />
@@ -6377,6 +6647,7 @@ export default function MarketDashboard() {
             )}
           </section>
         )}
+        </motion.div>
       </main>
 
       {/* Rate Settings Modal — Gated by AdminAuthGuard so only authenticated Owner can override data */}
@@ -6392,6 +6663,7 @@ export default function MarketDashboard() {
               actionTitleKm="កែតម្រូវអត្រាប្តូរប្រាក់ តម្លៃមាស និងតម្លៃប្រេងក្នុងស្រុក (សម្រាប់តែម្ចាស់កម្មវិធី)"
               actionTitleEn="Manual Data Overrides & Local Rate Settings (Owner Only)"
               onSignIn={signInWithGoogle}
+              onSignOut={signOutUser}
               onClose={() => setSettingsOpen(false)}
             >
               <form

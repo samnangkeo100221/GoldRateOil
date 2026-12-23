@@ -44,8 +44,18 @@ import {
   OperationType,
 } from '@/lib/firebase';
 
-const BOOTSTRAPPED_ADMIN_EMAIL = 'samnangkeo100221@gmail.com';
+const BOOTSTRAPPED_ADMIN_EMAILS = [
+  'samnangkeo100221@gmail.com',
+  'documentmy001@gmail.com',
+] as const;
 const ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+
+function isBootstrappedAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return (BOOTSTRAPPED_ADMIN_EMAILS as readonly string[]).includes(
+    email.trim().toLowerCase()
+  );
+}
 
 export interface ViewerGrantRecord {
   uid: string;
@@ -76,8 +86,7 @@ export function useMarketAccess(
 
   const isOwner =
     Boolean(
-      user?.emailVerified &&
-        user?.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
+      user?.emailVerified && isBootstrappedAdminEmail(user?.email)
     ) ||
     (myGrant?.role === 'owner' && myGrant?.status === 'active');
 
@@ -124,17 +133,16 @@ export function useMarketAccess(
       try {
         const snap = await getDoc(doc(db, 'viewer_grants', currUser.uid));
         if (disposed) return;
-        if (!snap.exists()) {
-          const isBootstrap =
-            currUser.emailVerified &&
-            currUser.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
-          const safeDisplayName = (
-            currUser.displayName ||
-            currUser.email?.split('@')[0] ||
-            'អ្នកប្រើប្រាស់'
-          ).slice(0, 100);
-          const safeEmail = (currUser.email || 'user@example.com').slice(0, 200);
+        const isBootstrap =
+          Boolean(currUser.emailVerified && isBootstrappedAdminEmail(currUser.email));
+        const safeDisplayName = (
+          currUser.displayName ||
+          currUser.email?.split('@')[0] ||
+          'អ្នកប្រើប្រាស់'
+        ).slice(0, 100);
+        const safeEmail = (currUser.email || 'user@example.com').slice(0, 200);
 
+        if (!snap.exists()) {
           await setDoc(doc(db, 'viewer_grants', currUser.uid), {
             uid: currUser.uid,
             displayName: safeDisplayName,
@@ -144,6 +152,16 @@ export function useMarketAccess(
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+        } else if (isBootstrap) {
+          const existingData = snap.data() as Partial<ViewerGrantRecord>;
+          if (existingData.role !== 'owner' || existingData.status !== 'active') {
+            await updateDoc(doc(db, 'viewer_grants', currUser.uid), {
+              role: 'owner',
+              status: 'active',
+              displayName: safeDisplayName,
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
       } catch (err) {
         if (isFirestoreOfflineError(err)) {
@@ -423,6 +441,15 @@ export function useMarketAccess(
     [isOwner, uid]
   );
 
+  const getIdToken = useCallback(async (): Promise<string | null> => {
+    if (!auth.currentUser) return null;
+    try {
+      return await auth.currentUser.getIdToken();
+    } catch {
+      return null;
+    }
+  }, []);
+
   return {
     user,
     authReady,
@@ -438,6 +465,7 @@ export function useMarketAccess(
     toggleUserRole,
     removeViewerGrant,
     saveSharedMarketOverrides,
+    getIdToken,
   };
 }
 
@@ -587,8 +615,7 @@ export function AccessControlPanel({
             ) : (
               allGrants.map((g) => {
                 const isSelf = g.uid === user?.uid;
-                const isBootstrapped =
-                  g.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+                const isBootstrapped = isBootstrappedAdminEmail(g.email);
                 return (
                   <div
                     key={g.uid}
@@ -681,7 +708,7 @@ export function AccessControlPanel({
         <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/60 dark:bg-amber-950/20 flex items-center gap-3 text-xs sm:text-sm text-amber-800 dark:text-amber-300">
           <AlertTriangle className="w-5 h-5 shrink-0" />
           <span>
-            មានតែគណនីម្ចាស់ (Owner: {BOOTSTRAPPED_ADMIN_EMAIL}) ប៉ុណ្ណោះដែលអាចមើលបញ្ជីអ្នកប្រើប្រាស់ កែប្រែការកំណត់អត្រារួម និងដកសិទ្ធិអ្នកមើលបាន។
+            មានតែគណនីម្ចាស់ (Owner: {BOOTSTRAPPED_ADMIN_EMAILS.join(', ')}) ប៉ុណ្ណោះដែលអាចមើលបញ្ជីអ្នកប្រើប្រាស់ កែប្រែការកំណត់អត្រារួម និងដកសិទ្ធិអ្នកមើលបាន។
           </span>
         </div>
       )}

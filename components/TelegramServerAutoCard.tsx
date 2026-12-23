@@ -3,13 +3,18 @@
 import React, {useState} from 'react';
 import {
   Check,
+  CheckCircle2,
   Clock,
   Copy,
+  ExternalLink,
+  Flame,
   Loader2,
   Play,
+  Power,
   Send,
   Server,
 } from 'lucide-react';
+import type {TelegramServerStatus} from '@/components/TelegramEasySetupCard';
 
 interface AutoCheckResponse {
   ok: boolean;
@@ -18,18 +23,43 @@ interface AutoCheckResponse {
   triggeredCount?: number;
   triggeredTopics?: string[];
   error?: string;
+  serverStatus?: TelegramServerStatus;
 }
 
 interface TelegramServerAutoCardProps {
   chatId: string;
+  serverStatus?: TelegramServerStatus | null;
+  onStatusUpdate?: (status: TelegramServerStatus) => void;
+  getIdToken?: () => Promise<string | null>;
 }
 
 export default function TelegramServerAutoCard({
   chatId,
+  serverStatus,
+  onStatusUpdate,
+  getIdToken,
 }: TelegramServerAutoCardProps) {
   const [copiedKey, setCopiedKey] = useState<'url' | 'script' | null>(null);
   const [testing, setTesting] = useState(false);
+  const [toggling, setToggling] = useState(false);
+  const [savingRules, setSavingRules] = useState(false);
   const [result, setResult] = useState<string>('');
+  const [showScript, setShowScript] = useState(false);
+  const [goldStep, setGoldStep] = useState<string>(
+    String(serverStatus?.goldStepUsd ?? 50)
+  );
+  const [goldExtreme, setGoldExtreme] = useState<string>(
+    String(serverStatus?.goldExtremeStepUsd ?? 100)
+  );
+  const [oilStep, setOilStep] = useState<string>(
+    String(serverStatus?.oilStepUsd ?? 1)
+  );
+  const [oilExtreme, setOilExtreme] = useState<string>(
+    String(serverStatus?.oilExtremeStepUsd ?? 3)
+  );
+  const [oilExtremePct, setOilExtremePct] = useState<string>(
+    String(serverStatus?.oilExtremePct ?? 3)
+  );
 
   const rawOrigin =
     typeof window !== 'undefined' ? window.location.origin : '';
@@ -80,13 +110,90 @@ function setupTrigger() {
     }
   };
 
+  const authHeaders = async (): Promise<Record<string, string>> => {
+    const token = getIdToken ? await getIdToken() : null;
+    return {
+      'Content-Type': 'application/json',
+      ...(token ? {Authorization: `Bearer ${token}`} : {}),
+    };
+  };
+
+  const toggleServerAuto = async () => {
+    if (!onStatusUpdate || !serverStatus) return;
+    setToggling(true);
+    setResult('');
+    try {
+      const headers = await authHeaders();
+      const nextEnabled = !serverStatus.serverAutoEnabled;
+      const resp = await fetch('/api/telegram/config', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({serverAutoEnabled: nextEnabled}),
+      });
+      const json = (await resp.json()) as {
+        ok: boolean;
+        error?: string;
+      } & Partial<TelegramServerStatus>;
+      if (resp.ok && json.ok) {
+        onStatusUpdate(json as TelegramServerStatus);
+        setResult(
+          nextEnabled
+            ? '✅ បានបើក Server Background Auto-Check (រៀងរាល់ 60 វិនាទី)'
+            : '⏸️ បានផ្អាក Server Background Auto-Check'
+        );
+      } else {
+        setResult(`❌ ${json.error || 'សូមចូលគណនី Google (Owner) ជាមុន'}`);
+      }
+    } catch {
+      setResult('❌ មិនអាចកែប្រែស្ថានភាព Server Auto-Check បានទេ');
+    } finally {
+      setToggling(false);
+    }
+  };
+
+  const saveVolatilityRules = async () => {
+    setSavingRules(true);
+    setResult('');
+    try {
+      const headers = await authHeaders();
+      const resp = await fetch('/api/telegram/config', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          goldStepUsd: Math.max(5, Number(goldStep) || 50),
+          goldExtremeStepUsd: Math.max(10, Number(goldExtreme) || 100),
+          oilStepUsd: Math.max(0.2, Number(oilStep) || 1),
+          oilExtremeStepUsd: Math.max(0.5, Number(oilExtreme) || 3),
+          oilExtremePct: Math.max(1, Number(oilExtremePct) || 3),
+        }),
+      });
+      const json = (await resp.json()) as {
+        ok: boolean;
+        error?: string;
+      } & Partial<TelegramServerStatus>;
+      if (resp.ok && json.ok) {
+        if (onStatusUpdate) onStatusUpdate(json as TelegramServerStatus);
+        setResult(
+          `✅ បានរក្សាទុកកម្រិតប្រកាសអាសន្ន៖ មាស ±$${json.goldStepUsd}/±$${json.goldExtremeStepUsd} · ប្រេង ±$${json.oilStepUsd}/±$${json.oilExtremeStepUsd} (${json.oilExtremePct}%)`
+        );
+      } else {
+        setResult(`❌ ${json.error || 'សូមចូលគណនី Google (Owner) ជាមុន'}`);
+      }
+    } catch {
+      setResult('❌ មិនអាចរក្សាទុកកម្រិតប្រកាសអាសន្នបានទេ');
+    } finally {
+      setSavingRules(false);
+    }
+  };
+
   const runServerCheck = async (mode: 'dryRun' | 'force') => {
     setTesting(true);
     setResult('');
     try {
+      const headers = await authHeaders();
       const resp = await fetch('/api/telegram/auto-check', {
         method: 'POST',
-        headers: {'Content-Type': 'application/json'},
+        headers,
         body: JSON.stringify({
           chatId: chatId.trim() || undefined,
           dryRun: mode === 'dryRun',
@@ -94,6 +201,9 @@ function setupTrigger() {
         }),
       });
       const json = (await resp.json()) as AutoCheckResponse;
+      if (json.serverStatus && onStatusUpdate) {
+        onStatusUpdate(json.serverStatus);
+      }
       if (!json.ok) {
         setResult(`❌ ${json.error || 'បរាជ័យ'}`);
       } else if (mode === 'dryRun') {
@@ -110,26 +220,177 @@ function setupTrigger() {
     }
   };
 
+  const autoOn = Boolean(serverStatus?.serverAutoEnabled ?? true);
+  const schedulerRunning = Boolean(serverStatus?.schedulerRunning);
+
   return (
     <div className="rounded-xl border border-indigo-500/35 bg-indigo-950/20 p-4 space-y-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Server className="h-4 w-4 text-indigo-400" />
           <h4 className="font-bold text-indigo-100">
-            ផ្ញើទៅ Telegram ស្វ័យប្រវត្តិ 24/7 ទោះបិទកម្មវិធី (Server Endpoint)
+            ផ្ញើទៅ Telegram ស្វ័យប្រវត្តិ 24/7 ទោះបិទកម្មវិធី (Server Auto-Send)
           </h4>
         </div>
-        <span className="inline-flex items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-200">
-          <Clock className="h-3 w-3" />
-          អត្រា &gt;1៛ · ប្រេង &gt;$1 / &gt;1៛ · មាស &gt;$50/oz
-        </span>
+        <button
+          type="button"
+          disabled={toggling || !serverStatus}
+          onClick={() => void toggleServerAuto()}
+          className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
+            autoOn
+              ? 'border-emerald-500/40 bg-emerald-500/20 text-emerald-200'
+              : 'border-slate-600 bg-slate-800 text-slate-300'
+          }`}
+        >
+          <Power className="h-3 w-3" />
+          <span>{autoOn ? 'Server Auto: ON' : 'Server Auto: OFF'}</span>
+        </button>
       </div>
 
-      <p className="text-slate-300 leading-relaxed">
-        ដោយសារ Browser បញ្ឈប់កូដពេលអ្នកបិទទំព័រ ហើយ Server លើ Cloud Run សម្រាកពេលគ្មានអ្នកចូល អ្នកអាចឱ្យ{' '}
-        <strong>Google Apps Script Trigger (រៀងរាល់ ១ នាទី)</strong> ឬ{' '}
-        <strong>cron-job.org</strong> ហៅ Endpoint ខាងក្រោម 24/7 — កូដទាំងអស់នឹងដំណើរការលើកម្មវិធីនេះផ្ទាល់!
-      </p>
+      {/* Live server background status */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-lg border border-indigo-500/25 bg-slate-950/60 p-2.5 text-[11px]">
+        <div>
+          <div className="text-slate-400">ស្ថានភាព Timer</div>
+          <div className={`font-semibold ${schedulerRunning ? 'text-emerald-400' : 'text-amber-300'}`}>
+            {schedulerRunning ? 'កំពុងដំណើរការ (60s)' : 'រង់ចាំ Trigger/Ping'}
+          </div>
+        </div>
+        <div>
+          <div className="text-slate-400">ពិនិត្យចុងក្រោយ</div>
+          <div className="font-mono text-slate-200 truncate">
+            {serverStatus?.lastCheckedAt || 'មិនទាន់មាន'}
+          </div>
+        </div>
+        <div>
+          <div className="text-slate-400">ផ្ញើចុងក្រោយ</div>
+          <div className="font-mono text-slate-200 truncate">
+            {serverStatus?.lastSentAt
+              ? new Date(serverStatus.lastSentAt).toLocaleTimeString('en-GB')
+              : 'មិនទាន់មាន'}
+          </div>
+        </div>
+        <div>
+          <div className="text-slate-400">សារបានផ្ញើសរុប</div>
+          <div className="font-mono font-bold text-indigo-300">
+            {serverStatus?.totalSentCount ?? 0} សារ
+          </div>
+        </div>
+      </div>
+
+      {serverStatus?.lastError && (
+        <div className="rounded-lg border border-amber-500/35 bg-amber-950/30 px-3 py-1.5 text-[11px] text-amber-200">
+          ⚠️ កំហុសចុងក្រោយ: {serverStatus.lastError}
+        </div>
+      )}
+
+      {/* Gold & Oil Extreme Volatility Alert Thresholds */}
+      <div className="rounded-lg border border-rose-500/30 bg-rose-950/20 p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold text-rose-200 flex items-center gap-1.5">
+            <Flame className="h-3.5 w-3.5 text-rose-400" />
+            <span>កម្រិតប្រកាសអាសន្នពេលមាស ឬប្រេងប្រែប្រួលខ្លាំង</span>
+          </div>
+          <button
+            type="button"
+            disabled={savingRules}
+            onClick={() => void saveVolatilityRules()}
+            className="inline-flex items-center gap-1 rounded-md bg-rose-600 hover:bg-rose-500 disabled:opacity-50 px-2.5 py-1 text-[10px] font-semibold text-white cursor-pointer"
+          >
+            {savingRules ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Check className="h-3 w-3" />
+            )}
+            <span>រក្សាទុកកម្រិត</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+          <label className="space-y-0.5">
+            <span className="text-slate-400 block">មាសធម្មតា ($/oz)</span>
+            <input
+              type="number"
+              min={5}
+              step={5}
+              value={goldStep}
+              onChange={(e) => setGoldStep(e.target.value)}
+              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <span className="text-rose-300 block">មាសខ្លាំង 🚨 ($/oz)</span>
+            <input
+              type="number"
+              min={10}
+              step={10}
+              value={goldExtreme}
+              onChange={(e) => setGoldExtreme(e.target.value)}
+              className="w-full rounded border border-rose-500/40 bg-slate-950 px-2 py-1 font-mono text-rose-200"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <span className="text-slate-400 block">ប្រេងធម្មតា ($/bbl)</span>
+            <input
+              type="number"
+              min={0.2}
+              step={0.2}
+              value={oilStep}
+              onChange={(e) => setOilStep(e.target.value)}
+              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <span className="text-rose-300 block">ប្រេងខ្លាំង 🚨 ($/bbl)</span>
+            <input
+              type="number"
+              min={0.5}
+              step={0.5}
+              value={oilExtreme}
+              onChange={(e) => setOilExtreme(e.target.value)}
+              className="w-full rounded border border-rose-500/40 bg-slate-950 px-2 py-1 font-mono text-rose-200"
+            />
+          </label>
+          <label className="space-y-0.5 col-span-2 sm:col-span-1">
+            <span className="text-rose-300 block">Brent ថ្ងៃនេះ (±%)</span>
+            <input
+              type="number"
+              min={1}
+              step={0.5}
+              value={oilExtremePct}
+              onChange={(e) => setOilExtremePct(e.target.value)}
+              className="w-full rounded border border-rose-500/40 bg-slate-950 px-2 py-1 font-mono text-rose-200"
+            />
+          </label>
+        </div>
+      </div>
+
+      {/* Easy 24/7 Instructions */}
+      <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-3 space-y-2 text-slate-200 leading-relaxed">
+        <div className="font-semibold text-sky-300 flex items-center gap-1.5">
+          <Clock className="h-3.5 w-3.5" />
+          <span>ជម្រើសទី ១ (ងាយស្រួលបំផុត - មិនបាច់សរសេរកូដ!) — ប្រើ cron-job.org ឥតគិតថ្លៃ</span>
+        </div>
+        <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-300">
+          <li>ចុច <strong>Copy URL</strong> ខាងក្រោម (ជា URL សាធារណៈ <code className="font-mono text-emerald-300">ais-pre-...</code>)</li>
+          <li>
+            ចូល{' '}
+            <a
+              href="https://cron-job.org"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-0.5 text-sky-400 underline hover:text-sky-300"
+            >
+              cron-job.org
+              <ExternalLink className="h-2.5 w-2.5" />
+            </a>{' '}
+            → Create Cronjob → Paste URL → កំណត់ <strong>Every 1 minute</strong> → Save!
+          </li>
+          <li>Server នឹងភ្ញាក់ ពិនិត្យតម្លៃមាស/អត្រា/ប្រេង និងផ្ញើទៅ Telegram 24/7 ទោះអ្នកបិទទូរស័ព្ទក៏ដោយ!</li>
+        </ol>
+        <p className="text-[10px] text-amber-200/90">
+          💡 ចំណាំ៖ ដើម្បីឱ្យដំណើរការរហូតទោះ Cloud Run Restart សូមដាក់ <code className="font-mono">TELEGRAM_BOT_TOKEN</code> និង <code className="font-mono">TELEGRAM_CHAT_ID</code> ក្នុង <strong>Settings &gt; Secrets</strong>។
+        </p>
+      </div>
 
       {/* Endpoint URL */}
       <div className="flex flex-wrap items-center gap-2">
@@ -174,6 +435,13 @@ function setupTrigger() {
           <Send className="h-3.5 w-3.5" />
           ផ្ញើសង្ខេបពី Server ឥឡូវនេះ
         </button>
+        <button
+          type="button"
+          onClick={() => setShowScript((v) => !v)}
+          className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-1.5 font-semibold text-indigo-200 hover:bg-indigo-500/25 cursor-pointer"
+        >
+          <span>{showScript ? 'លាក់កូដ Apps Script' : 'ជម្រើសទី ២: Google Apps Script'}</span>
+        </button>
       </div>
 
       {result && (
@@ -182,29 +450,38 @@ function setupTrigger() {
         </div>
       )}
 
-      {/* Copyable Apps Script Pinger */}
-      <div className="space-y-1.5 pt-1">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-semibold text-slate-200">
-            កូដ Google Apps Script ខ្លីៗ (ហៅកម្មវិធីនេះរៀងរាល់ ១ នាទី + រក្សាគោលមាស &gt;$50/oz)
-          </span>
-          <button
-            type="button"
-            onClick={() => void copyText(appsScriptSnippet, 'script')}
-            className="inline-flex items-center gap-1 rounded-md border border-indigo-400/40 bg-indigo-500/20 px-2 py-1 text-[10px] font-semibold text-indigo-100 hover:bg-indigo-500/30 cursor-pointer"
-          >
-            {copiedKey === 'script' ? (
-              <Check className="h-3 w-3 text-emerald-400" />
-            ) : (
-              <Copy className="h-3 w-3" />
-            )}
-            Copy Script
-          </button>
+      {/* Copyable Apps Script Pinger (collapsed by default for simplicity) */}
+      {showScript && (
+        <div className="space-y-1.5 pt-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-slate-200">
+              កូដ Google Apps Script (ហៅរៀងរាល់ ១ នាទី + រក្សាគោលមាស &gt;$50/oz)
+            </span>
+            <button
+              type="button"
+              onClick={() => void copyText(appsScriptSnippet, 'script')}
+              className="inline-flex items-center gap-1 rounded-md border border-indigo-400/40 bg-indigo-500/20 px-2 py-1 text-[10px] font-semibold text-indigo-100 hover:bg-indigo-500/30 cursor-pointer"
+            >
+              {copiedKey === 'script' ? (
+                <Check className="h-3 w-3 text-emerald-400" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
+              Copy Script
+            </button>
+          </div>
+          <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-[10px] leading-relaxed text-sky-200">
+            {appsScriptSnippet}
+          </pre>
         </div>
-        <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-[10px] leading-relaxed text-sky-200">
-          {appsScriptSnippet}
-        </pre>
-      </div>
+      )}
+
+      {serverStatus?.lastTriggeredTopics && serverStatus.lastTriggeredTopics.length > 0 && (
+        <div className="inline-flex items-center gap-1 text-[10px] text-emerald-300">
+          <CheckCircle2 className="h-3 w-3" />
+          <span>សារស្វ័យប្រវត្តិចុងក្រោយ: {serverStatus.lastTriggeredTopics.join(', ')}</span>
+        </div>
+      )}
     </div>
   );
 }
