@@ -11,6 +11,7 @@ import {
   LogOut,
   ShieldAlert,
 } from 'lucide-react';
+import firebaseConfig from '@/firebase-applet-config.json';
 
 interface AdminAuthGuardProps {
   user: User | null;
@@ -116,20 +117,59 @@ export default function AdminAuthGuard({
       {authError && (
         <div className="max-w-md mx-auto rounded-lg border border-rose-300 dark:border-rose-700/70 bg-rose-50 dark:bg-rose-950/40 px-3 py-2.5 text-left text-xs text-rose-800 dark:text-rose-200 leading-relaxed space-y-2">
           <div>{authError}</div>
+          {isDomainError && host && (
+            <ol className="list-decimal list-inside space-y-0.5 text-[11px] text-rose-700 dark:text-rose-300">
+              <li>
+                {t(
+                  `ចុច «ចម្លង Domain» ខាងក្រោម (${host})`,
+                  `Tap "Copy Domain" below (${host})`
+                )}
+              </li>
+              <li>
+                {t(
+                  'ចុច «បើក Firebase Console» → ត្រង់ Authorized domains',
+                  'Tap "Open Firebase Console" → Authorized domains'
+                )}
+              </li>
+              <li>
+                {t(
+                  `ចុច Add domain → បិទភ្ជាប់ "${host}" → រក្សាទុក រួច refresh ទំព័រនេះ`,
+                  `Click Add domain → paste "${host}" → Save and refresh`
+                )}
+              </li>
+            </ol>
+          )}
           <div className="flex flex-wrap items-center gap-2 pt-1">
             {isDomainError && host && (
-              <button
-                type="button"
-                onClick={handleCopyHost}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-medium cursor-pointer"
-              >
-                {copiedHost ? (
-                  <Check className="w-3 h-3" />
-                ) : (
-                  <Copy className="w-3 h-3" />
-                )}
-                <span>{copiedHost ? t('បានចម្លង!', 'Copied!') : t(`ចម្លង Domain: ${host}`, `Copy ${host}`)}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleCopyHost}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-medium cursor-pointer"
+                >
+                  {copiedHost ? (
+                    <Check className="w-3 h-3" />
+                  ) : (
+                    <Copy className="w-3 h-3" />
+                  )}
+                  <span>
+                    {copiedHost
+                      ? t('បានចម្លង!', 'Copied!')
+                      : t(`ចម្លង Domain: ${host}`, `Copy ${host}`)}
+                  </span>
+                </button>
+                <a
+                  href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-white text-[11px] font-medium"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>
+                    {t('បើក Firebase Console', 'Open Firebase Console')}
+                  </span>
+                </a>
+              </>
             )}
             {isPopupError && currentUrl && (
               <a

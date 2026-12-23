@@ -345,7 +345,7 @@ export function useMarketAccess(
           `ចូលគណនី Google មិនបានជោគជ័យ${code ? ` (${code})` : ''}។`
         );
       }
-      console.error('Google Sign-In failed:', err);
+      console.warn('Google Sign-In failed:', code || err);
     } finally {
       setAuthLoading(false);
     }

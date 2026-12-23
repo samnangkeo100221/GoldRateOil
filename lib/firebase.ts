@@ -5,7 +5,9 @@ import {
   initializeFirestore,
   doc,
   getDocFromServer,
+  setLogLevel,
   type Firestore,
+  type FirestoreSettings,
 } from 'firebase/firestore';
 import firebaseConfig from '@/firebase-applet-config.json';
 
@@ -19,14 +21,29 @@ function createFirestoreInstance(): Firestore {
   if (globalForFirebase.__khMarketFirestore) {
     return globalForFirebase.__khMarketFirestore;
   }
+  const isBrowser = typeof window !== 'undefined';
+  if (isBrowser) {
+    // Prevent transient mobile 4G / iframe reconnect notices from hijacking Next.js dev overlay;
+    // real permission/config errors still report through handleFirestoreError().
+    setLogLevel('silent');
+  }
+  const settings: FirestoreSettings = isBrowser
+    ? {
+        // Force HTTPS long-polling in browser to avoid WebChannel streaming hangs on mobile proxies & iframes
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: {
+          timeoutSeconds: 20,
+        },
+        ignoreUndefinedProperties: true,
+      }
+    : {
+        ignoreUndefinedProperties: true,
+      };
   let instance: Firestore;
   try {
     instance = initializeFirestore(
       app,
-      {
-        // Avoid WebChannel hangs behind mobile carrier proxies / embedded iframes
-        experimentalAutoDetectLongPolling: true,
-      },
+      settings,
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
@@ -115,6 +132,7 @@ export function handleFirestoreError(
 let connectionTested = false;
 export async function testFirestoreConnection(): Promise<void> {
   if (connectionTested || typeof window === 'undefined') return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   connectionTested = true;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
@@ -130,7 +148,7 @@ export async function testFirestoreConnection(): Promise<void> {
         ? String((error as { code?: unknown }).code || '')
         : '';
     if (code === 'not-found' || code === 'invalid-argument') {
-      console.error('Please check your Firebase configuration.');
+      console.warn('Please check your Firebase configuration.');
     }
   }
 }
