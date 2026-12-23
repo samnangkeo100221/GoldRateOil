@@ -4,11 +4,17 @@ export async function GET() {
   const configured = Boolean(
     process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_BOT_TOKEN.trim()
   );
+  const chatIdConfigured = Boolean(
+    process.env.TELEGRAM_CHAT_ID && process.env.TELEGRAM_CHAT_ID.trim()
+  );
   return NextResponse.json({
     configured,
+    chatIdConfigured,
     defaultChatId: process.env.TELEGRAM_CHAT_ID || '',
   });
 }
+
+const BOT_TOKEN_PATTERN = /^[0-9]{6,15}:[A-Za-z0-9_-]{15,}$/;
 
 export async function POST(req: NextRequest) {
   try {
@@ -36,7 +42,18 @@ export async function POST(req: NextRequest) {
           ok: false,
           needsSecret: true,
           error:
-            'មិនទាន់បានកំណត់ TELEGRAM_BOT_TOKEN នៅលើ Server (Secrets Panel) នៅឡើយទេ។',
+            'មិនទាន់បានកំណត់ TELEGRAM_BOT_TOKEN នៅលើ Server (AI Studio: Settings > Secrets · Vercel: Environment Variables) នៅឡើយទេ។',
+        },
+        {status: 400}
+      );
+    }
+
+    if (BOT_TOKEN_PATTERN.test(rawChatId)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            'អ្នកបានបញ្ចូល Bot Token ក្នុងប្រអប់ Chat ID! សូមបញ្ចូល Chat ID (ឧ. -100123456789 ឬ 123456789) ឬ Channel (@channel_name) វិញ។ ចំណែក TELEGRAM_BOT_TOKEN ត្រូវដាក់ក្នុង Settings > Secrets (ឬ Vercel Environment Variables) ប៉ុណ្ណោះ។',
         },
         {status: 400}
       );

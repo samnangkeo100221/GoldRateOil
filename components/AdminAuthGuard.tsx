@@ -8,6 +8,7 @@ interface AdminAuthGuardProps {
   user: User | null;
   isOwner: boolean;
   authLoading: boolean;
+  authError?: string | null;
   lang: 'km' | 'en';
   actionTitleKm: string;
   actionTitleEn: string;
@@ -25,6 +26,7 @@ export default function AdminAuthGuard({
   user,
   isOwner,
   authLoading,
+  authError,
   lang,
   actionTitleKm,
   actionTitleEn,
@@ -74,6 +76,12 @@ export default function AdminAuthGuard({
           </p>
         )}
       </div>
+
+      {authError && (
+        <div className="max-w-md mx-auto rounded-lg border border-rose-300 dark:border-rose-700/70 bg-rose-50 dark:bg-rose-950/40 px-3 py-2.5 text-left text-xs text-rose-800 dark:text-rose-200 leading-relaxed">
+          {authError}
+        </div>
+      )}
 
       <div className="flex items-center justify-center gap-2 pt-2">
         {onClose && (

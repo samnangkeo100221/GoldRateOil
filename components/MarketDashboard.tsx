@@ -72,6 +72,7 @@ import HistoricalPriceChart from '@/components/HistoricalPriceChart';
 import MacroNewsTicker from '@/components/MacroNewsTicker';
 import LivePriceTickerBar from '@/components/LivePriceTickerBar';
 import TelegramServerAutoCard from '@/components/TelegramServerAutoCard';
+import {buildTelegramReportV10} from '@/lib/telegram-report';
 import {
   MarketState,
   DEFAULT_MARKET_STATE,
@@ -843,6 +844,7 @@ export default function MarketDashboard() {
   const {
     user,
     authLoading,
+    authError,
     myGrant,
     allGrants,
     isOwner,
@@ -1758,10 +1760,19 @@ export default function MarketDashboard() {
           ...prev,
           aiRiskAnalysis: json.analysis,
         }));
-        showToast(
-          `✨ Gemini AI (${targetHorizon}) ព្យាករណ៍រួចរាល់ · ហានិភ័យរួម ${json.analysis.overallRiskScore}/10`,
-          'success'
-        );
+        if (json.fallback && json.warning) {
+          setAiError(String(json.warning));
+          showToast(
+            'កំពុងបង្ហាញការវិភាគស្ថិតិផ្ទាល់បណ្ដោះអាសន្ន (មិនទាន់មាន GEMINI_API_KEY)',
+            'info'
+          );
+        } else {
+          setAiError(null);
+          showToast(
+            `✨ Gemini AI (${targetHorizon}) ព្យាករណ៍រួចរាល់ · ហានិភ័យរួម ${json.analysis.overallRiskScore}/10`,
+            'success'
+          );
+        }
       } catch (err) {
         const msg =
           err instanceof Error ? err.message : 'មានបញ្ហាបណ្ដាញជាមួយ Gemini AI';
@@ -2565,34 +2576,64 @@ export default function MarketDashboard() {
       ? totalFuelKhr / activeUsdRate
       : null;
 
-  // Telegram report text with ICT analysis included
+  // Telegram report text matching V10.1 structured Khmer layout
   const buildTelegramText = () => {
-    const now = hydrated ? new Date().toLocaleString('en-GB') : '--';
-    const fvgInfo = detectFVG(state.goldSeries, 2, state.goldOhlc);
-    const sweepInfo = detectLiquiditySweep(state.goldSeries, 2, state.goldOhlc);
-    const obInfo = detectOrderBlock(state.goldSeries, 2, state.goldOhlc);
-    return [
-      '📊 [របាយការណ៍សេដ្ឋកិច្ច & វិភាគ ICT កម្ពុជា]',
-      '----------------------------------',
-      `🏦 ACLEDA BANK : ទិញ ${state.acledaBuy ?? '--'} | លក់ ${state.acledaSell ?? '--'} KHR`,
-      `🏪 ម៉ូយខាងក្រៅ : ទិញ ${state.marketBuy ?? '--'} | លក់ ${state.marketSell ?? '--'} KHR`,
-      `🌍 Forex អន្តរជាតិ : ${state.interRate !== null ? `${state.interRate.toFixed(2)} KHR` : '--'}`,
-      `📊 គម្លាត (ACLEDA vs Forex) : ${gap !== null ? `${gap >= 0 ? '+' : ''}${gap.toFixed(2)} KHR` : '--'}`,
-      '----------------------------------',
-      `🥇 មាសអន្តរជាតិ: ${state.goldOz !== null ? `$${state.goldOz.toFixed(2)} / oz` : '--'} (RSI: ${rsiGold !== null ? `${rsiGold.toFixed(1)}%` : '--'})`,
-      `🏆 ប៉ាន់ស្មានខ្មែរ: ${taelPrice !== null ? `$${taelPrice.toFixed(2)} / តម្លឹង` : '--'} | ${chiPrice !== null ? `$${chiPrice.toFixed(2)} / ជី` : '--'}`,
-      `📐 ICT FVG: ${fvgInfo.desc}`,
-      `📐 ICT Liquidity: ${sweepInfo.desc}`,
-      `📐 ICT Order Block: ${obInfo.desc}`,
-      '----------------------------------',
-      `⛽ ប្រេងកម្ពុជា: សាំង ${state.khGasoline !== null ? `${state.khGasoline.toLocaleString()}៛` : '--'} | ម៉ាស៊ូត ${state.khDiesel !== null ? `${state.khDiesel.toLocaleString()}៛/L` : '--'}`,
-      `🌍 ប្រេងពិភពលោក: Brent ${state.brentOil !== null ? `$${state.brentOil.toFixed(2)}` : '--'} | WTI ${state.wtiOil !== null ? `$${state.wtiOil.toFixed(2)}/bbl` : '--'}`,
-      `⏰ ម៉ោងរាយការណ៍៖ ${now}`,
-    ].join('\n');
+    const brentChangePct =
+      state.brentSeries.length >= 2 && state.brentSeries[0] > 0
+        ? Number(
+            (
+              ((state.brentSeries[state.brentSeries.length - 1] -
+                state.brentSeries[0]) /
+                state.brentSeries[0]) *
+              100
+            ).toFixed(2)
+          )
+        : null;
+
+    const mappedNews = (state.newsItems || []).map((item) => {
+      const scope = (item.scope || '').toUpperCase();
+      const isCambodia =
+        scope.includes('KH') ||
+        scope.includes('CAMBODIA') ||
+        scope.includes('LOCAL') ||
+        scope.includes('កម្ពុជា');
+      return {
+        region: (isCambodia ? 'CAMBODIA' : 'GLOBAL') as 'CAMBODIA' | 'GLOBAL',
+        title: item.title,
+      };
+    });
+
+    return buildTelegramReportV10({
+      acledaBuy: state.acledaBuy,
+      acledaSell: state.acledaSell,
+      marketBuy: state.marketBuy,
+      marketSell: state.marketSell,
+      interRate: state.interRate,
+      goldOz: state.goldOz,
+      khGoldPremiumPerTael: state.khGoldPremiumPerTael || 0,
+      khGasoline: state.khGasoline,
+      khDiesel: state.khDiesel,
+      brentOil: state.brentOil,
+      brentChangePct,
+      wtiOil: state.wtiOil,
+      interSeries: state.interSeries,
+      interOhlc: state.interOhlc,
+      goldSeries: state.goldSeries,
+      goldOhlc: state.goldOhlc,
+      newsItems: mappedNews,
+    });
   };
 
   // Send real Telegram message via server route /api/telegram/send
   const handleSendTelegramMessage = async (customText?: string) => {
+    const targetChat = (state.telegramChatId || telegramChatId || '').trim();
+    if (/^[0-9]{6,15}:[A-Za-z0-9_-]{15,}$/.test(targetChat)) {
+      const msg =
+        'អ្នកបានដាក់ Bot Token ក្នុងប្រអប់ Chat ID! សូមដាក់ Chat ID (ឧ. -100123456789 ឬ @channel_name) ជំនួសវិញ។';
+      setTelegramSendStatus(msg);
+      showToast(msg, 'warn');
+      return;
+    }
     setIsSendingTelegram(true);
     setTelegramSendStatus('កំពុងបញ្ជូនសារទៅកាន់ Telegram API...');
     try {
@@ -2600,7 +2641,7 @@ export default function MarketDashboard() {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
-          chatId: state.telegramChatId.trim() || telegramChatId.trim(),
+          chatId: targetChat,
           message: customText || buildTelegramText(),
         }),
       });
@@ -5375,15 +5416,16 @@ export default function MarketDashboard() {
                     user={user}
                     isOwner={isOwner}
                     authLoading={authLoading}
+                    authError={authError}
                     lang={lang}
                     actionTitleKm="តម្រូវឱ្យមានសិទ្ធិគណនីម្ចាស់ (Owner) ដើម្បីបញ្ជូនសារទៅ Telegram"
                     actionTitleEn="Owner Authentication Required to Broadcast to Telegram"
                     onSignIn={signInWithGoogle}
                   >
                     <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 space-y-3">
-                      <div className="flex items-center justify-between text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs pb-2 border-b border-slate-200 dark:border-slate-700/70">
                         <span className="text-slate-600 dark:text-slate-300">
-                          ស្ថានភាព Server TELEGRAM_BOT_TOKEN:
+                          ១. Server Secret <code className="font-mono">TELEGRAM_BOT_TOKEN</code>:
                         </span>
                         <span
                           className={`font-semibold inline-flex items-center gap-1 ${
@@ -5400,40 +5442,66 @@ export default function MarketDashboard() {
                           ) : (
                             <>
                               <AlertTriangle className="w-3.5 h-3.5" />
-                              <span>សូមកំណត់ក្នុង Secrets Panel</span>
+                              <span>ដាក់ក្នុង Settings &gt; Secrets ឬ Vercel Env</span>
                             </>
                           )}
                         </span>
                       </div>
 
-                      <div className="flex flex-col sm:flex-row gap-2">
-                        <input
-                          type="text"
-                          value={state.telegramChatId || telegramChatId}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setTelegramChatId(val);
-                            updateState((prev) => ({
-                              ...prev,
-                              telegramChatId: val,
-                            }));
-                          }}
-                          placeholder="Telegram Chat ID (ឧ. -100123456789 ឬ @channel)"
-                          className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-mono"
-                        />
-                        <button
-                          type="button"
-                          disabled={isSendingTelegram}
-                          onClick={() => handleSendTelegramMessage()}
-                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs sm:text-sm font-medium cursor-pointer whitespace-nowrap"
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="telegramChatIdInput"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
                         >
-                          <Send className="w-3.5 h-3.5" />
-                          <span>
-                            {isSendingTelegram
-                              ? 'កំពុងផ្ញើ...'
-                              : 'ផ្ញើទៅ Telegram ឥឡូវនេះ'}
-                          </span>
-                        </button>
+                          ២. បញ្ចូល Telegram Chat ID ឬ Channel (មិនមែន Bot Token ទេ!)
+                        </label>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            id="telegramChatIdInput"
+                            type="text"
+                            value={state.telegramChatId || telegramChatId}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setTelegramChatId(val);
+                              updateState((prev) => ({
+                                ...prev,
+                                telegramChatId: val,
+                              }));
+                            }}
+                            placeholder="ឧ. -100123456789 ឬ 123456789 ឬ @mychannel"
+                            className={`flex-1 px-3 py-2 rounded-lg border bg-white dark:bg-slate-900 text-xs sm:text-sm font-mono ${
+                              /^[0-9]{6,15}:[A-Za-z0-9_-]{15,}$/.test(
+                                (state.telegramChatId || telegramChatId || '').trim()
+                              )
+                                ? 'border-rose-500 ring-1 ring-rose-500'
+                                : 'border-slate-300 dark:border-slate-700'
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            disabled={isSendingTelegram}
+                            onClick={() => handleSendTelegramMessage()}
+                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs sm:text-sm font-medium cursor-pointer whitespace-nowrap"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>
+                              {isSendingTelegram
+                                ? 'កំពុងផ្ញើ...'
+                                : 'ផ្ញើទៅ Telegram ឥឡូវនេះ'}
+                            </span>
+                          </button>
+                        </div>
+                        {/^[0-9]{6,15}:[A-Za-z0-9_-]{15,}$/.test(
+                          (state.telegramChatId || telegramChatId || '').trim()
+                        ) ? (
+                          <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                            ⚠️ អ្នកបានដាក់ Bot Token ចូលក្នុងប្រអប់ Chat ID ហើយ! សូមលុបចេញ រួចដាក់តែ Chat ID (ឧ. -100123456789) ឬ @channel_name។ ចំណែក Bot Token ត្រូវដាក់ក្នុង Settings &gt; Secrets (ឬ Vercel Environment Variables)។
+                          </p>
+                        ) : (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            សម្រាប់ Channel/Group ត្រូវ Add Bot ជា Admin ជាមុនសិន។ កុំដាក់ Bot Token ក្នុងប្រអប់នេះ — Token រក្សាទុកសម្ងាត់ក្នុង Server Secrets / Vercel Env Vars ប៉ុណ្ណោះ។
+                          </p>
+                        )}
                       </div>
 
                       {/* Automatic Telegram Market Reporting & Emergency Alert Settings */}
@@ -6267,6 +6335,7 @@ export default function MarketDashboard() {
               <AccessControlPanel
                 user={user}
                 authLoading={authLoading}
+                authError={authError}
                 myGrant={myGrant}
                 allGrants={allGrants}
                 isOwner={isOwner}
@@ -6318,6 +6387,7 @@ export default function MarketDashboard() {
               user={user}
               isOwner={isOwner}
               authLoading={authLoading}
+              authError={authError}
               lang={lang}
               actionTitleKm="កែតម្រូវអត្រាប្តូរប្រាក់ តម្លៃមាស និងតម្លៃប្រេងក្នុងស្រុក (សម្រាប់តែម្ចាស់កម្មវិធី)"
               actionTitleEn="Manual Data Overrides & Local Rate Settings (Owner Only)"

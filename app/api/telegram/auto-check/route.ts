@@ -1,5 +1,10 @@
 import {NextRequest, NextResponse} from 'next/server';
 import {GoogleGenAI, Type} from '@google/genai';
+import {OHLCPoint} from '@/lib/indicators';
+import {
+  buildTelegramReportV10,
+  TelegramNewsEntry,
+} from '@/lib/telegram-report';
 
 export interface AutoCheckState {
   initialized?: boolean;
@@ -109,6 +114,207 @@ function isDiff(curr: number, prev: number | undefined, minDelta: number): boole
   return Number(Math.abs(curr - prev).toFixed(4)) > minDelta;
 }
 
+interface YahooChartJson {
+  chart?: {
+    result?: Array<{
+      meta?: {
+        regularMarketPrice?: number;
+        chartPreviousClose?: number;
+        previousClose?: number;
+      };
+      indicators?: {
+        quote?: Array<{
+          open?: Array<number | null>;
+          high?: Array<number | null>;
+          low?: Array<number | null>;
+          close?: Array<number | null>;
+        }>;
+      };
+    }>;
+  };
+}
+
+function parseYahooSeries(j: YahooChartJson): {
+  price: number | null;
+  changePct: number | null;
+  series: number[];
+  ohlc: OHLCPoint[];
+} {
+  const res = j?.chart?.result?.[0];
+  const meta = res?.meta;
+  const q = res?.indicators?.quote?.[0];
+  const series: number[] = [];
+  const ohlc: OHLCPoint[] = [];
+
+  if (q && Array.isArray(q.close)) {
+    for (let i = 0; i < q.close.length; i++) {
+      const c = q.close[i];
+      const o = q.open?.[i] ?? c;
+      const h = q.high?.[i] ?? c;
+      const l = q.low?.[i] ?? c;
+      if (
+        typeof c === 'number' &&
+        Number.isFinite(c) &&
+        c > 0 &&
+        typeof o === 'number' &&
+        typeof h === 'number' &&
+        typeof l === 'number'
+      ) {
+        series.push(Number(c.toFixed(2)));
+        ohlc.push({
+          open: Number(o.toFixed(2)),
+          high: Number(h.toFixed(2)),
+          low: Number(l.toFixed(2)),
+          close: Number(c.toFixed(2)),
+        });
+      }
+    }
+  }
+
+  const price =
+    typeof meta?.regularMarketPrice === 'number' &&
+    Number.isFinite(meta.regularMarketPrice)
+      ? Number(meta.regularMarketPrice.toFixed(2))
+      : series.length > 0
+        ? series[series.length - 1]
+        : null;
+
+  const base =
+    typeof meta?.chartPreviousClose === 'number' && meta.chartPreviousClose > 0
+      ? meta.chartPreviousClose
+      : typeof meta?.previousClose === 'number' && meta.previousClose > 0
+        ? meta.previousClose
+        : series.length >= 2
+          ? series[0]
+          : null;
+
+  const changePct =
+    price !== null && base !== null && base > 0
+      ? Number((((price - base) / base) * 100).toFixed(2))
+      : null;
+
+  return {price, changePct, series: series.slice(-40), ohlc: ohlc.slice(-40)};
+}
+
+function decodeXmlEntities(str: string): string {
+  return str
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .trim();
+}
+
+function extractRssHeadlines(
+  xml: string,
+  region: 'CAMBODIA' | 'GLOBAL',
+  max = 2
+): TelegramNewsEntry[] {
+  const out: TelegramNewsEntry[] = [];
+  for (const m of xml.matchAll(/<item>([\s\S]*?)<\/item>/gi)) {
+    const titleMatch = m[1].match(/<title>([\s\S]*?)<\/title>/i);
+    if (!titleMatch) continue;
+    const title = decodeXmlEntities(titleMatch[1])
+      .replace(/\s+-\s+[^-]{2,45}$/, '')
+      .trim();
+    if (title.length < 10) continue;
+    out.push({region, title});
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+let cachedReportNews: {ts: number; items: TelegramNewsEntry[]} = {
+  ts: 0,
+  items: [],
+};
+
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timeout')), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function fetchLiveNewsForReport(): Promise<TelegramNewsEntry[]> {
+  if (
+    Date.now() - cachedReportNews.ts < 5 * 60 * 1000 &&
+    cachedReportNews.items.length > 0
+  ) {
+    return cachedReportNews.items;
+  }
+  const khUrl =
+    'https://news.google.com/rss/search?q=Cambodia+economy+OR+fuel+OR+NBC+riel&hl=en-US&gl=US&ceid=US:en';
+  const glUrl =
+    'https://news.google.com/rss/search?q=gold+price+XAU+OR+brent+oil+OR+Federal+Reserve&hl=en-US&gl=US&ceid=US:en';
+
+  const [khRes, glRes] = await Promise.allSettled([
+    fetchWithTimeout(khUrl, {}, 3500),
+    fetchWithTimeout(glUrl, {}, 3500),
+  ]);
+
+  let items: TelegramNewsEntry[] = [];
+  if (khRes.status === 'fulfilled' && khRes.value.ok) {
+    items.push(...extractRssHeadlines(await khRes.value.text(), 'CAMBODIA', 2));
+  }
+  if (glRes.status === 'fulfilled' && glRes.value.ok) {
+    items.push(...extractRssHeadlines(await glRes.value.text(), 'GLOBAL', 2));
+  }
+
+  // Optional Khmer translation capped at 4.5s so external cron triggers never hang
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (apiKey && items.length > 0) {
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
+      });
+      const aiResp = await withTimeout(
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: `Translate each financial news headline below into concise, natural Khmer (keep numbers/symbols like $3,600, USD, PCE, Fed). Return JSON array of strings in exact same order.\n${JSON.stringify(items.map((x) => x.title))}`,
+          config: {
+            temperature: 0,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.ARRAY,
+              items: {type: Type.STRING},
+            },
+          },
+        }),
+        4500
+      );
+      const translated = JSON.parse(aiResp.text || '[]') as string[];
+      if (Array.isArray(translated) && translated.length === items.length) {
+        items = items.map((item, idx) => ({
+          ...item,
+          title:
+            typeof translated[idx] === 'string' &&
+            translated[idx].trim().length > 4
+              ? translated[idx].trim()
+              : item.title,
+        }));
+      }
+    } catch {
+      // keep live RSS headlines if translation times out
+    }
+  }
+
+  if (items.length > 0) {
+    cachedReportNews = {ts: Date.now(), items};
+  }
+  return items;
+}
+
 async function fetchForexLive(includeGlobal: boolean) {
   const out: {
     acledaBuy: number | null;
@@ -116,12 +322,16 @@ async function fetchForexLive(includeGlobal: boolean) {
     acledaAsOf: string | null;
     nbcRate: number | null;
     interRate: number | null;
+    interSeries: number[];
+    interOhlc: OHLCPoint[];
   } = {
     acledaBuy: null,
     acledaSell: null,
     acledaAsOf: null,
     nbcRate: null,
     interRate: null,
+    interSeries: [],
+    interOhlc: [],
   };
 
   const tasks = [
@@ -129,7 +339,7 @@ async function fetchForexLive(includeGlobal: boolean) {
     fetchWithTimeout('https://www.nbc.gov.kh/english/economic_research/exchange_rate.php'),
     ...(includeGlobal
       ? [
-          fetchWithTimeout('https://query1.finance.yahoo.com/v8/finance/chart/KHR=X?interval=1d&range=5d'),
+          fetchWithTimeout('https://query1.finance.yahoo.com/v8/finance/chart/KHR=X?interval=1h&range=5d'),
           fetchWithTimeout('https://open.er-api.com/v6/latest/USD'),
         ]
       : []),
@@ -181,11 +391,10 @@ async function fetchForexLive(includeGlobal: boolean) {
 
   if (yfRes?.status === 'fulfilled' && yfRes.value.ok) {
     try {
-      const j = (await yfRes.value.json()) as {
-        chart?: {result?: Array<{meta?: {regularMarketPrice?: number}}>};
-      };
-      const p = j?.chart?.result?.[0]?.meta?.regularMarketPrice;
-      if (typeof p === 'number' && p > 3500) out.interRate = Number(p.toFixed(2));
+      const parsed = parseYahooSeries((await yfRes.value.json()) as YahooChartJson);
+      if (parsed.price !== null && parsed.price > 3500) out.interRate = parsed.price;
+      out.interSeries = parsed.series.filter((v) => v > 3500);
+      out.interOhlc = parsed.ohlc.filter((c) => c.close > 3500);
     } catch {
       // ignore
     }
@@ -209,26 +418,34 @@ async function fetchForexLive(includeGlobal: boolean) {
   return out;
 }
 
-async function fetchGoldLive(): Promise<number | null> {
+async function fetchGoldLive(): Promise<{
+  goldOz: number | null;
+  goldSeries: number[];
+  goldOhlc: OHLCPoint[];
+}> {
   const [spotRes, binRes, yfRes] = await Promise.allSettled([
     fetchWithTimeout('https://api.gold-api.com/price/XAU', {}, 4500),
     fetchWithTimeout(
-      'https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=1h&limit=2',
+      'https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=1h&limit=36',
       {},
       4500
     ),
     fetchWithTimeout(
-      'https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=1d&range=5d',
+      'https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=1h&range=5d',
       {},
       5500
     ),
   ]);
 
+  let goldOz: number | null = null;
+  let goldSeries: number[] = [];
+  let goldOhlc: OHLCPoint[] = [];
+
   if (spotRes.status === 'fulfilled' && spotRes.value.ok) {
     try {
       const j = (await spotRes.value.json()) as {price?: number};
       if (typeof j.price === 'number' && j.price > 1000) {
-        return Number(j.price.toFixed(2));
+        goldOz = Number(j.price.toFixed(2));
       }
     } catch {
       // ignore
@@ -239,8 +456,21 @@ async function fetchGoldLive(): Promise<number | null> {
     try {
       const k = (await binRes.value.json()) as Array<string[]>;
       if (Array.isArray(k) && k.length > 0) {
-        const last = Number(k[k.length - 1][4]);
-        if (last > 1000) return Number(last.toFixed(2));
+        const parsedOhlc = k
+          .map((row) => ({
+            open: Number(Number(row[1]).toFixed(2)),
+            high: Number(Number(row[2]).toFixed(2)),
+            low: Number(Number(row[3]).toFixed(2)),
+            close: Number(Number(row[4]).toFixed(2)),
+          }))
+          .filter((c) => c.close > 1000);
+        if (parsedOhlc.length > 0) {
+          goldOhlc = parsedOhlc;
+          goldSeries = parsedOhlc.map((c) => c.close);
+          if (goldOz === null) {
+            goldOz = parsedOhlc[parsedOhlc.length - 1].close;
+          }
+        }
       }
     } catch {
       // ignore
@@ -249,17 +479,20 @@ async function fetchGoldLive(): Promise<number | null> {
 
   if (yfRes.status === 'fulfilled' && yfRes.value.ok) {
     try {
-      const j = (await yfRes.value.json()) as {
-        chart?: {result?: Array<{meta?: {regularMarketPrice?: number}}>};
-      };
-      const p = j?.chart?.result?.[0]?.meta?.regularMarketPrice;
-      if (typeof p === 'number' && p > 1000) return Number(p.toFixed(2));
+      const parsed = parseYahooSeries((await yfRes.value.json()) as YahooChartJson);
+      if (goldOz === null && parsed.price !== null && parsed.price > 1000) {
+        goldOz = parsed.price;
+      }
+      if (goldSeries.length < 4 && parsed.series.length > 0) {
+        goldSeries = parsed.series.filter((v) => v > 1000);
+        goldOhlc = parsed.ohlc.filter((c) => c.close > 1000);
+      }
     } catch {
       // ignore
     }
   }
 
-  return null;
+  return {goldOz, goldSeries, goldOhlc};
 }
 
 async function fetchMocFuel(prevState: AutoCheckState) {
@@ -421,6 +654,7 @@ function parseGppKhr(html: string): {price: number | null; asOf: string | null} 
 async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) {
   const out: {
     brent: number | null;
+    brentChangePct: number | null;
     wti: number | null;
     khEa92: number | null;
     khEa95: number | null;
@@ -430,6 +664,7 @@ async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) 
     mocAnnouncementUrl: string | null;
   } = {
     brent: null,
+    brentChangePct: null,
     wti: null,
     khEa92: null,
     khEa95: null,
@@ -441,7 +676,7 @@ async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) 
 
   const [bRes, wRes, mocRes] = await Promise.allSettled([
     includeGlobal
-      ? fetchWithTimeout('https://query1.finance.yahoo.com/v8/finance/chart/BZ=F?interval=1d&range=5d')
+      ? fetchWithTimeout('https://query1.finance.yahoo.com/v8/finance/chart/BZ=F?interval=1h&range=5d')
       : Promise.resolve(null),
     includeGlobal
       ? fetchWithTimeout('https://query1.finance.yahoo.com/v8/finance/chart/CL=F?interval=1d&range=5d')
@@ -451,11 +686,11 @@ async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) 
 
   if (bRes.status === 'fulfilled' && bRes.value && bRes.value.ok) {
     try {
-      const j = (await bRes.value.json()) as {
-        chart?: {result?: Array<{meta?: {regularMarketPrice?: number}}>};
-      };
-      const p = j?.chart?.result?.[0]?.meta?.regularMarketPrice;
-      if (typeof p === 'number' && p > 20) out.brent = Number(p.toFixed(2));
+      const parsed = parseYahooSeries((await bRes.value.json()) as YahooChartJson);
+      if (parsed.price !== null && parsed.price > 20) {
+        out.brent = parsed.price;
+        out.brentChangePct = parsed.changePct;
+      }
     } catch {
       // ignore
     }
@@ -463,11 +698,8 @@ async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) 
 
   if (wRes.status === 'fulfilled' && wRes.value && wRes.value.ok) {
     try {
-      const j = (await wRes.value.json()) as {
-        chart?: {result?: Array<{meta?: {regularMarketPrice?: number}}>};
-      };
-      const p = j?.chart?.result?.[0]?.meta?.regularMarketPrice;
-      if (typeof p === 'number' && p > 20) out.wti = Number(p.toFixed(2));
+      const parsed = parseYahooSeries((await wRes.value.json()) as YahooChartJson);
+      if (parsed.price !== null && parsed.price > 20) out.wti = parsed.price;
     } catch {
       // ignore
     }
@@ -575,13 +807,23 @@ async function handleAutoCheck(
   const goldOpen = isAssetMarketOpen('gold', nowMs);
   const fuelOpen = isAssetMarketOpen('fuel', nowMs);
 
-  const [fx, goldOz, oil] = await Promise.all([
+  const [fx, goldData, oil] = await Promise.all([
     fetchForexLive(isFirst || force || fxOpen),
-    isFirst || force || goldOpen ? fetchGoldLive() : Promise.resolve(null),
+    isFirst || force || goldOpen
+      ? fetchGoldLive()
+      : Promise.resolve({
+          goldOz: null,
+          goldSeries: [] as number[],
+          goldOhlc: [] as OHLCPoint[],
+        }),
     fetchFuelLive(isFirst || force || fuelOpen, prev),
   ]);
+  const goldOz = goldData.goldOz;
 
-  const messages: Array<{topic: 'summary' | 'forex' | 'gold' | 'fuel'; text: string}> = [];
+  const messages: Array<{
+    topic: 'summary' | 'forex' | 'gold' | 'fuel';
+    triggerNote?: string;
+  }> = [];
 
   if (isFirst || force) {
     if (fx.acledaBuy !== null) next.acledaBuy = fx.acledaBuy;
@@ -599,99 +841,69 @@ async function handleAutoCheck(
     next.initialized = true;
     next.updatedAt = formatIctNow();
 
-    const tael = goldOz !== null ? (goldOz / 31.1035) * 37.5 : null;
-    messages.push({
-      topic: 'summary',
-      text: [
-        force ? `📊 សង្ខេបទីផ្សារផ្ទាល់ (Server Auto-Check)` : `✅ បានភ្ជាប់ Server Auto-Check 24/7`,
-        `🕒 ${next.updatedAt}`,
-        ``,
-        `💱 អត្រាប្តូរប្រាក់ (ប្រែប្រួល > ${FOREX_MIN_CHANGE_KHR}៛):`,
-        `• ACLEDA: ${fx.acledaBuy !== null ? `${fmtNum(fx.acledaBuy)} / ${fmtNum(fx.acledaSell)} ៛` : '--'}`,
-        `• NBC: ${fmtNum(fx.nbcRate)} ៛ | អន្តរជាតិ: ${fmtNum(fx.interRate, 2)} ៛`,
-        ``,
-        `🏆 មាស (ប្រែប្រួល > $${GOLD_STEP_USD}/oz):`,
-        `• XAU/USD: ${goldOz !== null ? `$${fmtNum(goldOz, 2)}/oz` : '--'}${tael !== null ? ` (~$${fmtNum(tael, 2)}/តម្លឹង)` : ''}`,
-        ``,
-        `⛽ ប្រេង (ប្រែប្រួល > $${OIL_MIN_CHANGE_USD} / > ${KH_FUEL_MIN_CHANGE_KHR}៛):`,
-        `• Brent: ${oil.brent !== null ? `$${fmtNum(oil.brent, 2)}` : '--'} | WTI: ${oil.wti !== null ? `$${fmtNum(oil.wti, 2)}` : '--'}`,
-        `• កម្ពុជា: EA92 ${fmtNum(oil.khEa92)}៛ | EA95 ${fmtNum(oil.khEa95)}៛ | ម៉ាស៊ូត ${fmtNum(oil.khDiesel)}៛`,
-        oil.khSource ? `• ប្រភព: ${oil.khSource}${oil.khAsOf ? ` (${oil.khAsOf})` : ''}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n'),
-    });
+    messages.push({topic: 'summary'});
   } else {
-    // 1. FOREX: Every real change
+    // 1. FOREX: strictly > 1 KHR
     const fxDiffs: string[] = [];
     if (fx.acledaBuy !== null && isDiff(fx.acledaBuy, prev.acledaBuy, FOREX_MIN_CHANGE_KHR)) {
-      fxDiffs.push(`• ACLEDA ទិញ: ${fmtDelta(prev.acledaBuy, fx.acledaBuy, 0, '៛')}`);
+      fxDiffs.push(`ACLEDA ទិញ: ${fmtDelta(prev.acledaBuy, fx.acledaBuy, 0, '៛')}`);
       next.acledaBuy = fx.acledaBuy;
     }
     if (fx.acledaSell !== null && isDiff(fx.acledaSell, prev.acledaSell, FOREX_MIN_CHANGE_KHR)) {
-      fxDiffs.push(`• ACLEDA លក់: ${fmtDelta(prev.acledaSell, fx.acledaSell, 0, '៛')}`);
+      fxDiffs.push(`ACLEDA លក់: ${fmtDelta(prev.acledaSell, fx.acledaSell, 0, '៛')}`);
       next.acledaSell = fx.acledaSell;
     }
     if (fx.nbcRate !== null && isDiff(fx.nbcRate, prev.nbcRate, FOREX_MIN_CHANGE_KHR)) {
-      fxDiffs.push(`• NBC: ${fmtDelta(prev.nbcRate, fx.nbcRate, 0, '៛')}`);
+      fxDiffs.push(`NBC: ${fmtDelta(prev.nbcRate, fx.nbcRate, 0, '៛')}`);
       next.nbcRate = fx.nbcRate;
     }
     if (fx.interRate !== null && isDiff(fx.interRate, prev.interRate, FOREX_MIN_CHANGE_KHR)) {
-      fxDiffs.push(`• អន្តរជាតិ (USD/KHR): ${fmtDelta(prev.interRate, fx.interRate, 2, '៛')}`);
+      fxDiffs.push(`Forex អន្តរជាតិ: ${fmtDelta(prev.interRate, fx.interRate, 2, '៛')}`);
       next.interRate = fx.interRate;
     }
     if (fxDiffs.length > 0) {
       messages.push({
         topic: 'forex',
-        text: [`💱 អត្រាប្តូរប្រាក់ប្រែប្រួល (USD/KHR)`, `🕒 ${formatIctNow()}`, ``, ...fxDiffs].join(
-          '\n'
-        ),
+        triggerNote: `អត្រាប្តូរប្រាក់ប្រែប្រួល (> ${FOREX_MIN_CHANGE_KHR}៛): ${fxDiffs.join(' | ')}`,
       });
     }
 
-    // 2. GOLD: Strictly > $50/oz move from anchor
+    // 2. GOLD: strictly > $50/oz from anchor
     if (goldOz !== null) {
       if (typeof prev.goldAnchorOz !== 'number') {
         next.goldAnchorOz = goldOz;
       } else {
         const delta = Number((goldOz - prev.goldAnchorOz).toFixed(2));
         if (Math.abs(delta) > GOLD_STEP_USD) {
-          const tael = (goldOz / 31.1035) * 37.5;
           messages.push({
             topic: 'gold',
-            text: [
-              `🏆 មាសប្រែប្រួល ${delta > 0 ? '📈 ឡើង' : '📉 ចុះ'} $${Math.abs(delta).toFixed(2)}/oz (> $${GOLD_STEP_USD})`,
-              `🕒 ${formatIctNow()}`,
-              ``,
-              `• XAU/USD: $${fmtNum(prev.goldAnchorOz, 2)} → $${fmtNum(goldOz, 2)} (${delta > 0 ? '+' : ''}${delta.toFixed(2)}$)`,
-              `• តម្លឹងខ្មែរ: $${fmtNum(tael, 2)} / តម្លឹង | $${fmtNum(tael / 10, 2)} / ជី`,
-            ].join('\n'),
+            triggerNote: `មាសប្រែប្រួល ${delta > 0 ? 'ឡើង' : 'ចុះ'} $${Math.abs(delta).toFixed(2)}/oz ($${fmtNum(prev.goldAnchorOz, 2)} → $${fmtNum(goldOz, 2)})`,
           });
           next.goldAnchorOz = goldOz;
         }
       }
     }
 
-    // 3. OIL / FUEL: Every real change
+    // 3. OIL / FUEL: strictly > $1 or > 1 KHR
     const oilDiffs: string[] = [];
     if (oil.brent !== null && isDiff(oil.brent, prev.brent, OIL_MIN_CHANGE_USD)) {
-      oilDiffs.push(`• Brent (BZ=F): ${fmtDelta(prev.brent, oil.brent, 2, '$')}`);
+      oilDiffs.push(`Brent: ${fmtDelta(prev.brent, oil.brent, 2, '$')}`);
       next.brent = oil.brent;
     }
     if (oil.wti !== null && isDiff(oil.wti, prev.wti, OIL_MIN_CHANGE_USD)) {
-      oilDiffs.push(`• WTI (CL=F): ${fmtDelta(prev.wti, oil.wti, 2, '$')}`);
+      oilDiffs.push(`WTI: ${fmtDelta(prev.wti, oil.wti, 2, '$')}`);
       next.wti = oil.wti;
     }
     if (oil.khEa92 !== null && isDiff(oil.khEa92, prev.khEa92, KH_FUEL_MIN_CHANGE_KHR)) {
-      oilDiffs.push(`• សាំង EA92: ${fmtDelta(prev.khEa92, oil.khEa92, 0, '៛')}`);
+      oilDiffs.push(`សាំង EA92: ${fmtDelta(prev.khEa92, oil.khEa92, 0, '៛')}`);
       next.khEa92 = oil.khEa92;
     }
     if (oil.khEa95 !== null && isDiff(oil.khEa95, prev.khEa95, KH_FUEL_MIN_CHANGE_KHR)) {
-      oilDiffs.push(`• សាំង EA95: ${fmtDelta(prev.khEa95, oil.khEa95, 0, '៛')}`);
+      oilDiffs.push(`សាំង EA95: ${fmtDelta(prev.khEa95, oil.khEa95, 0, '៛')}`);
       next.khEa95 = oil.khEa95;
     }
     if (oil.khDiesel !== null && isDiff(oil.khDiesel, prev.khDiesel, KH_FUEL_MIN_CHANGE_KHR)) {
-      oilDiffs.push(`• ម៉ាស៊ូត (Diesel): ${fmtDelta(prev.khDiesel, oil.khDiesel, 0, '៛')}`);
+      oilDiffs.push(`ម៉ាស៊ូត: ${fmtDelta(prev.khDiesel, oil.khDiesel, 0, '៛')}`);
       next.khDiesel = oil.khDiesel;
     }
     if (oil.mocAnnouncementUrl) next.mocAnnouncementUrl = oil.mocAnnouncementUrl;
@@ -700,32 +912,51 @@ async function handleAutoCheck(
     if (oilDiffs.length > 0) {
       messages.push({
         topic: 'fuel',
-        text: [
-          `⛽ តម្លៃប្រេងប្រែប្រួល`,
-          `🕒 ${formatIctNow()}`,
-          ``,
-          ...oilDiffs,
-          oil.khSource ? `\nប្រភពកម្ពុជា: ${oil.khSource}${oil.khAsOf ? ` (${oil.khAsOf})` : ''}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n'),
+        triggerNote: `តម្លៃប្រេងប្រែប្រួល: ${oilDiffs.join(' | ')}`,
       });
     }
 
     next.updatedAt = formatIctNow();
   }
 
+  let formattedMessages: Array<{topic: string; text: string}> = [];
+  if (messages.length > 0) {
+    const newsItems = await fetchLiveNewsForReport();
+    formattedMessages = messages.map((m) => ({
+      topic: m.topic,
+      text: buildTelegramReportV10({
+        acledaBuy: fx.acledaBuy ?? next.acledaBuy ?? null,
+        acledaSell: fx.acledaSell ?? next.acledaSell ?? null,
+        marketBuy: null,
+        marketSell: null,
+        interRate: fx.interRate ?? next.interRate ?? null,
+        goldOz: goldOz ?? next.goldAnchorOz ?? null,
+        khGasoline: oil.khEa92 ?? next.khEa92 ?? null,
+        khDiesel: oil.khDiesel ?? next.khDiesel ?? null,
+        brentOil: oil.brent ?? next.brent ?? null,
+        brentChangePct: oil.brentChangePct,
+        wtiOil: oil.wti ?? next.wti ?? null,
+        interSeries: fx.interSeries,
+        interOhlc: fx.interOhlc,
+        goldSeries: goldData.goldSeries,
+        goldOhlc: goldData.goldOhlc,
+        newsItems,
+        triggerNote: m.triggerNote,
+        nowMs,
+      }),
+    }));
+  }
+
   const sentResults: Array<{topic: string; ok: boolean; error?: string}> = [];
-  if (!dryRun && messages.length > 0) {
-    for (const msg of messages) {
+  if (!dryRun && formattedMessages.length > 0) {
+    for (const msg of formattedMessages) {
       const r = await sendTelegramText(botToken, chatId, msg.text);
       sentResults.push({topic: msg.topic, ok: r.ok, error: r.error});
     }
-    // Only commit state updates if sends didn't completely fail
     if (sentResults.some((s) => s.ok)) {
       memoryState = next;
     }
-  } else if (!dryRun && messages.length === 0) {
+  } else if (!dryRun && formattedMessages.length === 0) {
     memoryState = next;
   }
 
@@ -735,12 +966,19 @@ async function handleAutoCheck(
     marketsOpen: {forex: fxOpen, gold: goldOpen, fuel: fuelOpen},
     checkedAt: formatIctNow(),
     current: {
-      forex: fx,
+      forex: {
+        acledaBuy: fx.acledaBuy,
+        acledaSell: fx.acledaSell,
+        acledaAsOf: fx.acledaAsOf,
+        nbcRate: fx.nbcRate,
+        interRate: fx.interRate,
+      },
       goldOz,
       fuel: oil,
     },
-    triggeredCount: messages.length,
-    triggeredTopics: messages.map((m) => m.topic),
+    triggeredCount: formattedMessages.length,
+    triggeredTopics: formattedMessages.map((m) => m.topic),
+    ...(dryRun ? {previewTexts: formattedMessages} : {}),
     sentResults,
     state: next,
   });

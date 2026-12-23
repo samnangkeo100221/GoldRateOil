@@ -4,6 +4,8 @@ import React, {useState, useEffect, useCallback} from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signOut,
   User,
 } from 'firebase/auth';
@@ -70,6 +72,7 @@ export function useMarketAccess(
   const [myGrant, setMyGrant] = useState<ViewerGrantRecord | null>(null);
   const [allGrants, setAllGrants] = useState<ViewerGrantRecord[]>([]);
   const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const isOwner =
     Boolean(
@@ -80,9 +83,24 @@ export function useMarketAccess(
 
   const isRevoked = !isOwner && myGrant?.status === 'revoked';
 
-  // 1. Test connection & subscribe to Firebase Auth state
+  // 1. Test connection, complete any redirect sign-in & subscribe to Firebase Auth state
   useEffect(() => {
     testFirestoreConnection();
+    void getRedirectResult(auth).catch((err: unknown) => {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as {code?: unknown}).code || '')
+          : '';
+      const host =
+        typeof window !== 'undefined' ? window.location.hostname : '';
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Domain "${host}" មិនទាន់ត្រូវបានអនុញ្ញាតក្នុង Firebase Authentication ទេ។ សូមចូល Firebase Console → Authentication → Settings → Authorized domains → Add domain "${host}"។`
+        );
+      } else if (code) {
+        setAuthError(`ចូលគណនី Google មិនបានជោគជ័យ (${code})។`);
+      }
+    });
     let disposed = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let onlineHandler: (() => void) | null = null;
@@ -256,9 +274,59 @@ export function useMarketAccess(
 
   const signInWithGoogle = useCallback(async () => {
     setAuthLoading(true);
+    setAuthError(null);
+    const host =
+      typeof window !== 'undefined' ? window.location.hostname : 'domain';
     try {
       await signInWithPopup(auth, googleProvider);
-    } catch (err) {
+      setAuthError(null);
+    } catch (err: unknown) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as {code?: unknown}).code || '')
+          : '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirErr: unknown) {
+          const rCode =
+            redirErr && typeof redirErr === 'object' && 'code' in redirErr
+              ? String((redirErr as {code?: unknown}).code || '')
+              : '';
+          setAuthError(
+            rCode === 'auth/unauthorized-domain'
+              ? `Domain "${host}" មិនទាន់អនុញ្ញាតក្នុង Firebase ទេ។ សូមបន្ថែម "${host}" ទៅក្នុង Firebase Console → Authentication → Settings → Authorized domains។`
+              : `កម្មវិធីរុករកបានប្លុក Popup ហើយ Redirect មិនដំណើរការ (${rCode || code})។ សូមបើកក្នុង Chrome/Safari ផ្ទាល់។`
+          );
+        }
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Domain "${host}" (Vercel / Preview) មិនទាន់ត្រូវបានអនុញ្ញាតក្នុង Firebase Authentication ទេ! សូមចូល Firebase Console → Authentication → Settings → Authorized domains → បន្ថែម "${host}"។`
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          'Google Sign-In មិនទាន់ត្រូវបានបើកក្នុង Firebase Console → Authentication → Sign-in method ទេ។'
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError(
+          'បញ្ហាអ៊ីនធឺណិតពេលតភ្ជាប់ទៅ Google Sign-In — សូមពិនិត្យសេវាអ៊ីនធឺណិត រួចសាកល្បងម្ដងទៀត។'
+        );
+      } else if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request'
+      ) {
+        setAuthError(
+          'ការចូលគណនីត្រូវបានបិទមុនពេលបញ្ចប់។ ប្រសិនបើអ្នកបើកលើទូរស័ព្ទ/Vercel សូមចុចសាកល្បងម្ដងទៀត ឬបើកក្នុង Chrome/Safari ផ្ទាល់។'
+        );
+      } else {
+        setAuthError(
+          `ចូលគណនី Google មិនបានជោគជ័យ${code ? ` (${code})` : ''}។`
+        );
+      }
       console.error('Google Sign-In failed:', err);
     } finally {
       setAuthLoading(false);
@@ -359,6 +427,7 @@ export function useMarketAccess(
     user,
     authReady,
     authLoading,
+    authError,
     myGrant,
     allGrants,
     isOwner,
@@ -375,6 +444,7 @@ export function useMarketAccess(
 interface AccessControlPanelProps {
   user: User | null;
   authLoading: boolean;
+  authError?: string | null;
   myGrant: ViewerGrantRecord | null;
   allGrants: ViewerGrantRecord[];
   isOwner: boolean;
@@ -388,6 +458,7 @@ interface AccessControlPanelProps {
 export function AccessControlPanel({
   user,
   authLoading,
+  authError,
   myGrant,
   allGrants,
   isOwner,
@@ -399,6 +470,12 @@ export function AccessControlPanel({
 }: AccessControlPanelProps) {
   return (
     <div className="p-5 sm:p-6 space-y-6">
+      {authError && (
+        <div className="rounded-xl border border-rose-300 dark:border-rose-700/70 bg-rose-50 dark:bg-rose-950/40 p-3.5 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2 leading-relaxed">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+          <span>{authError}</span>
+        </div>
+      )}
       {/* Current Account Header */}
       <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">

@@ -2,7 +2,11 @@ import {NextRequest, NextResponse} from 'next/server';
 import {GoogleGenAI, Type} from '@google/genai';
 
 function getGeminiClient() {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const apiKey = (
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
+    ''
+  ).trim();
   if (!apiKey) return null;
   return new GoogleGenAI({
     apiKey,
@@ -12,6 +16,99 @@ function getGeminiClient() {
       },
     },
   });
+}
+
+function buildQuantitativeFallback(
+  body: Record<string, unknown>,
+  horizon: '24H' | '7D' | '30D'
+) {
+  const goldOz = typeof body?.goldOz === 'number' ? body.goldOz : null;
+  const interRate = typeof body?.interRate === 'number' ? body.interRate : null;
+  const acledaBuy = typeof body?.acledaBuy === 'number' ? body.acledaBuy : null;
+  const acledaSell = typeof body?.acledaSell === 'number' ? body.acledaSell : null;
+  const dxyChangePct =
+    typeof body?.dxyChangePct === 'number' ? body.dxyChangePct : null;
+  const brentOil = typeof body?.brentOil === 'number' ? body.brentOil : null;
+  const khGasoline =
+    typeof body?.khGasoline === 'number' ? body.khGasoline : null;
+  const khDiesel = typeof body?.khDiesel === 'number' ? body.khDiesel : null;
+
+  const usdSent: 'BULLISH' | 'BEARISH' | 'NEUTRAL' =
+    dxyChangePct !== null
+      ? dxyChangePct > 0.25
+        ? 'BULLISH'
+        : dxyChangePct < -0.25
+          ? 'BEARISH'
+          : 'NEUTRAL'
+      : 'NEUTRAL';
+  const goldSent: 'BULLISH' | 'BEARISH' | 'NEUTRAL' =
+    usdSent === 'BULLISH'
+      ? 'BEARISH'
+      : usdSent === 'BEARISH'
+        ? 'BULLISH'
+        : 'NEUTRAL';
+
+  const goldLow = goldOz !== null ? (goldOz - 35).toFixed(0) : null;
+  const goldHigh = goldOz !== null ? (goldOz + 35).toFixed(0) : null;
+  const fxLow = interRate !== null ? Math.round(interRate - 10) : null;
+  const fxHigh = interRate !== null ? Math.round(interRate + 10) : null;
+  const oilLow = brentOil !== null ? (brentOil - 2.5).toFixed(1) : null;
+  const oilHigh = brentOil !== null ? (brentOil + 2.5).toFixed(1) : null;
+
+  return {
+    summaryKm: `⚠️ កំពុងបង្ហាញការវិភាគស្ថិតិបណ្ដោះអាសន្ន (Quantitative Fallback) ដោយផ្អែកលើតម្លៃផ្ទាល់ ព្រោះមិនទាន់បានកំណត់ GEMINI_API_KEY លើ Server (AI Studio: Settings > Secrets · Vercel: Environment Variables)។ មាស៖ ${goldOz !== null ? `$${goldOz.toFixed(2)}/oz` : '--'} · USD/KHR៖ ${interRate !== null ? `${interRate.toFixed(2)}៛` : '--'} · Brent៖ ${brentOil !== null ? `$${brentOil.toFixed(2)}` : '--'}។`,
+    goldSentiment: goldSent,
+    usdSentiment: usdSent,
+    oilSentiment: 'NEUTRAL' as const,
+    goldRiskScore: 5,
+    usdRiskScore: 4,
+    oilRiskScore: 5,
+    overallRiskScore: 5,
+    signalPaused: false,
+    pauseReasonKm:
+      'សូមកំណត់ GEMINI_API_KEY លើ Server ដើម្បីបើកការវិភាគព័ត៌មានម៉ាក្រូ និង Risk Filter ពេញលេញដោយ Gemini AI។',
+    fuelNextRoundForecastKm:
+      khGasoline !== null && khDiesel !== null
+        ? `តម្លៃបច្ចុប្បន្ននៅកម្ពុជា៖ សាំង ${khGasoline.toLocaleString()}៛ · ម៉ាស៊ូត ${khDiesel.toLocaleString()}៛ — តាមដាន Brent ${brentOil !== null ? `$${brentOil.toFixed(2)}` : '--'} ដើម្បីប៉ាន់ស្មានជុំកែតម្លៃបន្ទាប់។`
+        : 'តាមដាន Brent/WTI និងសេចក្ដីប្រកាស MOC ជុំបន្ទាប់ (ថ្ងៃទី ១/១១/២១)។',
+    actionRecommendationKm:
+      'គ្រប់គ្រងហានិភ័យដោយរង់ចាំការបញ្ជាក់ FVG / Liquidity Sweep និងកំណត់ Stop-Loss មុនពេលចូលទីផ្សារ។',
+    horizon,
+    keyDriversKm: [
+      `តម្លៃមាសអន្តរជាតិ (XAU/USD): ${goldOz !== null ? `$${goldOz.toFixed(2)}/oz` : '--'}`,
+      `អត្រា ACLEDA: ${acledaBuy !== null && acledaSell !== null ? `${acledaBuy} / ${acledaSell} KHR` : '--'}`,
+      `ប្រេង Brent: ${brentOil !== null ? `$${brentOil.toFixed(2)}/bbl` : '--'}`,
+      'សូមបន្ថែម GEMINI_API_KEY ក្នុង Settings > Secrets ឬ Vercel Env Vars ដើម្បីប្រើ AI ផ្ទាល់។',
+    ],
+    customAnswerKm:
+      'ដើម្បីឱ្យ AI ឆ្លើយសំណួរលម្អិតផ្ទាល់ សូមដាក់ GEMINI_API_KEY ក្នុង AI Studio (Settings > Secrets) ឬ Vercel (Project Settings > Environment Variables) រួច Deploy ម្ដងទៀត។',
+    goldForecast: {
+      bias: goldSent,
+      targetRange:
+        goldLow && goldHigh ? `$${goldLow} – $${goldHigh} / oz` : '--',
+      keySupport: goldLow ? `$${goldLow}` : '--',
+      keyResistance: goldHigh ? `$${goldHigh}` : '--',
+      confidencePct: 50,
+      rationaleKm: 'គណនាពីតម្លៃផ្ទាល់ ±$35/oz និងនិន្នាការ DXY បច្ចុប្បន្ន។',
+    },
+    forexForecast: {
+      bias: usdSent,
+      targetRange: fxLow && fxHigh ? `${fxLow} – ${fxHigh} ៛` : '--',
+      keySupport: fxLow ? `${fxLow} ៛` : '--',
+      keyResistance: fxHigh ? `${fxHigh} ៛` : '--',
+      confidencePct: 52,
+      rationaleKm: 'គណនាពីអត្រា Forex ផ្ទាល់ ±10៛។',
+    },
+    oilForecast: {
+      bias: 'NEUTRAL' as const,
+      targetRange: oilLow && oilHigh ? `$${oilLow} – $${oilHigh} / bbl` : '--',
+      keySupport: oilLow ? `$${oilLow}` : '--',
+      keyResistance: oilHigh ? `$${oilHigh}` : '--',
+      confidencePct: 50,
+      rationaleKm: 'គណនាពីតម្លៃ Brent ផ្ទាល់ ±$2.50/bbl។',
+    },
+    analyzedAt: new Date().toISOString(),
+  };
 }
 
 function normalizeSentiment(v: unknown): 'BULLISH' | 'BEARISH' | 'NEUTRAL' {
@@ -50,23 +147,27 @@ function buildForecastSchema() {
 }
 
 export async function POST(req: NextRequest) {
+  let reqBody: Record<string, unknown> = {};
+  let reqHorizon: '24H' | '7D' | '30D' = '7D';
   try {
-    const ai = getGeminiClient();
-    if (!ai) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error:
-            'មិនទាន់បានកំណត់ GEMINI_API_KEY នៅលើ Server (Settings > Secrets) នៅឡើយទេ។',
-        },
-        {status: 400}
-      );
-    }
-
-    const body = await req.json();
+    const body = (await req.json()) as Record<string, unknown>;
+    reqBody = body || {};
     const rawHorizon = String(body?.horizon || '7D').toUpperCase();
     const horizon: '24H' | '7D' | '30D' =
       rawHorizon === '24H' || rawHorizon === '30D' ? rawHorizon : '7D';
+    reqHorizon = horizon;
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      return NextResponse.json({
+        ok: true,
+        fallback: true,
+        missingApiKey: true,
+        warning:
+          'មិនទាន់បានកំណត់ GEMINI_API_KEY លើ Server (AI Studio: Settings > Secrets · Vercel: Environment Variables) — កំពុងបង្ហាញការវិភាគស្ថិតិបណ្ដោះអាសន្ន។',
+        analysis: buildQuantitativeFallback(body, horizon),
+      });
+    }
     const focusAsset =
       typeof body?.focusAsset === 'string'
         ? body.focusAsset.slice(0, 20)
@@ -268,14 +369,26 @@ ${
       err instanceof Error ? err.message : 'មានបញ្ហាក្នុងការវិភាគ Gemini AI';
     const isAuthErr = /API_KEY_INVALID|PERMISSION_DENIED|403|401/i.test(rawMsg);
     const isQuotaErr = /RESOURCE_EXHAUSTED|429/i.test(rawMsg);
+    if (isQuotaErr) {
+      const warnMsg =
+        'Gemini API ឈានដល់កម្រិតកំណត់ (Quota Limit 429) — កំពុងបង្ហាញការវិភាគស្ថិតិបណ្ដោះអាសន្នពីតម្លៃផ្ទាល់។ សូមសាកល្បងម្ដងទៀតបន្តិចក្រោយ ឬពិនិត្យ Quota របស់ GEMINI_API_KEY ក្នុង Settings > Secrets។';
+      return NextResponse.json({
+        ok: true,
+        fallback: true,
+        quotaLimited: true,
+        warning: warnMsg,
+        analysis: {
+          ...buildQuantitativeFallback(reqBody, reqHorizon),
+          summaryKm: `⚠️ ${warnMsg}`,
+        },
+      });
+    }
     const friendlyMsg = isAuthErr
-      ? 'GEMINI_API_KEY មិនត្រឹមត្រូវ ឬគ្មានសិទ្ធិប្រើប្រាស់ — សូមពិនិត្យ Settings > Secrets។'
-      : isQuotaErr
-        ? 'ប្រព័ន្ធ Gemini API ឈានដល់កម្រិតកំណត់ (Quota Limit 429) — សូមសាកល្បងម្ដងទៀតបន្តិចក្រោយ ឬពិនិត្យ API Key ក្នុង Settings > Secrets។'
-        : rawMsg;
+      ? 'GEMINI_API_KEY មិនត្រឹមត្រូវ ឬគ្មានសិទ្ធិប្រើប្រាស់ — សូមពិនិត្យ Settings > Secrets ឬ Vercel Environment Variables។'
+      : rawMsg;
     return NextResponse.json(
       {ok: false, error: friendlyMsg},
-      {status: isAuthErr ? 403 : isQuotaErr ? 429 : 500}
+      {status: isAuthErr ? 403 : 500}
     );
   }
 }
