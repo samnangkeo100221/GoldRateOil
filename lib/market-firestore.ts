@@ -17,6 +17,7 @@ import {
   db,
   auth,
   handleFirestoreError,
+  isFirestoreOfflineError,
   OperationType,
 } from '@/lib/firebase';
 import { MarketState } from '@/lib/indicators';
@@ -168,6 +169,7 @@ export function subscribeToCurrentMarketFeed(
       }
     },
     (error) => {
+      if (isFirestoreOfflineError(error)) return;
       try {
         handleFirestoreError(error, OperationType.GET, feedPath);
       } catch {
@@ -201,6 +203,10 @@ export async function queryHistoricalMarketSnapshots(
     });
     return out;
   } catch (error) {
+    if (isFirestoreOfflineError(error)) {
+      console.warn('Firestore offline while loading market snapshots.');
+      return [];
+    }
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }

@@ -1,10 +1,43 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  doc,
+  getDocFromServer,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '@/firebase-applet-config.json';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+const globalForFirebase = globalThis as typeof globalThis & {
+  __khMarketFirestore?: Firestore;
+};
+
+function createFirestoreInstance(): Firestore {
+  if (globalForFirebase.__khMarketFirestore) {
+    return globalForFirebase.__khMarketFirestore;
+  }
+  let instance: Firestore;
+  try {
+    instance = initializeFirestore(
+      app,
+      {
+        // Avoid WebChannel hangs behind mobile carrier proxies / embedded iframes
+        experimentalAutoDetectLongPolling: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    // Fallback if Firestore was already initialized during fast refresh / HMR
+    instance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+  globalForFirebase.__khMarketFirestore = instance;
+  return instance;
+}
+
+export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
@@ -32,6 +65,24 @@ export interface FirestoreErrorInfo {
       email?: string | null;
     }[];
   };
+}
+
+export function isFirestoreOfflineError(error: unknown): boolean {
+  if (!error) return false;
+  const code =
+    typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code || '')
+      : '';
+  const msg = error instanceof Error ? error.message : String(error);
+  const combined = `${code} ${msg}`.toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'failed-precondition' ||
+    combined.includes('the client is offline') ||
+    combined.includes('could not reach cloud firestore backend') ||
+    combined.includes('network-request-failed') ||
+    combined.includes('code=unavailable')
+  );
 }
 
 export function handleFirestoreError(
@@ -67,10 +118,17 @@ export async function testFirestoreConnection(): Promise<void> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.includes('the client is offline')
-    ) {
+    if (isFirestoreOfflineError(error)) {
+      console.warn(
+        'Firestore is temporarily offline or unreachable; retrying automatically when connectivity returns.'
+      );
+      return;
+    }
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    if (code === 'not-found' || code === 'invalid-argument') {
       console.error('Please check your Firebase configuration.');
     }
   }

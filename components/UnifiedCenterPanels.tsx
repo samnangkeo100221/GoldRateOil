@@ -8,10 +8,13 @@ import {
   Calculator,
   CalendarClock,
   CheckCircle2,
+  ExternalLink,
+  Fuel,
   Globe,
   Loader2,
   PauseCircle,
   PlayCircle,
+  RotateCcw,
   Send,
   ShieldAlert,
   Sparkles,
@@ -26,6 +29,16 @@ import {
   isCambodiaHolidayOrWeekend,
 } from '@/lib/indicators';
 import MarketChart, {ChartLineSeries} from '@/components/MarketChart';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+} from 'recharts';
 
 function sentimentBadge(s: 'BULLISH' | 'BEARISH' | 'NEUTRAL') {
   if (s === 'BULLISH') {
@@ -673,12 +686,126 @@ interface FuelCambodiaAndAiForecastProps {
   onRunAiAnalysis: () => void;
 }
 
+interface StationPriceEntry {
+  ea92: string;
+  ea95: string;
+  diesel: string;
+  updatedAt?: string;
+}
+
+type StationBrandId = 'tela' | 'caltex' | 'totalenergies' | 'ptt' | 'sokimex';
+
+const STATION_BRANDS: Array<{
+  id: StationBrandId;
+  name: string;
+  shortName: string;
+  statusKm: string;
+  url: string;
+  linkLabel: string;
+}> = [
+  {
+    id: 'tela',
+    name: 'Tela Khmer',
+    shortName: 'Tela',
+    statusKm: 'telakhmer.com មិនផ្សាយតម្លៃប្រេងលើគេហទំព័រ',
+    url: 'https://telakhmer.com/home',
+    linkLabel: 'Website',
+  },
+  {
+    id: 'caltex',
+    name: 'Caltex Cambodia',
+    shortName: 'Caltex',
+    statusKm: 'បញ្ជូនទៅ Facebook Login (គ្មាន API សាធារណៈ)',
+    url: 'https://www.facebook.com/CaltexCambodia/',
+    linkLabel: 'Facebook',
+  },
+  {
+    id: 'totalenergies',
+    name: 'TotalEnergies Cambodia',
+    shortName: 'Total',
+    statusKm: 'គេហទំព័រក្នុងស្រុកមិនអាចតភ្ជាប់បាន (403/Unreachable)',
+    url: 'https://www.facebook.com/TotalEnergiesCambodia/',
+    linkLabel: 'Facebook',
+  },
+  {
+    id: 'ptt',
+    name: 'PTT Cambodia',
+    shortName: 'PTT',
+    statusKm: 'ជាប់ Captcha ការពារ (sg-captcha) មិនអាចទាញស្វ័យប្រវត្តិ',
+    url: 'https://ptt.com.kh/',
+    linkLabel: 'Website',
+  },
+  {
+    id: 'sokimex',
+    name: 'Sokimex',
+    shortName: 'Sokimex',
+    statusKm: 'តារាងតម្លៃលើ skmig.com ត្រូវបាន comment បិទ (ទិន្នន័យចាស់)',
+    url: 'https://skmig.com/',
+    linkLabel: 'Website',
+  },
+];
+
+const STATION_STORAGE_KEY = 'kh_fuel_station_prices_v1';
+
+function createEmptyStationMap(): Record<StationBrandId, StationPriceEntry> {
+  return {
+    tela: {ea92: '', ea95: '', diesel: ''},
+    caltex: {ea92: '', ea95: '', diesel: ''},
+    totalenergies: {ea92: '', ea95: '', diesel: ''},
+    ptt: {ea92: '', ea95: '', diesel: ''},
+    sokimex: {ea92: '', ea95: '', diesel: ''},
+  };
+}
+
+function loadStationPrices(): Record<StationBrandId, StationPriceEntry> {
+  const base = createEmptyStationMap();
+  if (typeof window === 'undefined') return base;
+  try {
+    const raw = window.localStorage.getItem(STATION_STORAGE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as Partial<
+      Record<StationBrandId, Partial<StationPriceEntry>>
+    >;
+    for (const b of STATION_BRANDS) {
+      const entry = parsed[b.id];
+      if (entry && typeof entry === 'object') {
+        base[b.id] = {
+          ea92: typeof entry.ea92 === 'string' ? entry.ea92 : '',
+          ea95: typeof entry.ea95 === 'string' ? entry.ea95 : '',
+          diesel: typeof entry.diesel === 'string' ? entry.diesel : '',
+          updatedAt:
+            typeof entry.updatedAt === 'string' ? entry.updatedAt : undefined,
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return base;
+}
+
+function formatDiffVsMoc(valStr: string, mocPrice: number | null): string | null {
+  const n = Number(valStr);
+  if (!valStr.trim() || !Number.isFinite(n) || n <= 0 || mocPrice === null) {
+    return null;
+  }
+  const diff = Math.round(n - mocPrice);
+  if (diff === 0) return 'ស្មើពិដាន MOC';
+  return diff > 0
+    ? `+${diff.toLocaleString()} ៛`
+    : `${diff.toLocaleString()} ៛`;
+}
+
 export function FuelCambodiaAndAiForecastSection({
   state,
   effectiveUsdKhr,
   aiLoading,
   onRunAiAnalysis,
 }: FuelCambodiaAndAiForecastProps) {
+  const [stationPrices, setStationPrices] = useState<
+    Record<StationBrandId, StationPriceEntry>
+  >(() => loadStationPrices());
+
   const brentEmaTrend = useMemo(() => {
     const s = state.brentSeries || [];
     if (s.length < 3) return null;
@@ -690,60 +817,438 @@ export function FuelCambodiaAndAiForecastSection({
     return {diffPct, bull};
   }, [state.brentSeries]);
 
+  const updateStationField = (
+    brandId: StationBrandId,
+    field: 'ea92' | 'ea95' | 'diesel',
+    value: string
+  ) => {
+    const sanitized = value.replace(/[^0-9]/g, '').slice(0, 5);
+    setStationPrices((prev) => {
+      const next: Record<StationBrandId, StationPriceEntry> = {
+        ...prev,
+        [brandId]: {
+          ...prev[brandId],
+          [field]: sanitized,
+          updatedAt: new Date().toLocaleDateString('en-GB'),
+        },
+      };
+      try {
+        window.localStorage.setItem(STATION_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const resetStationPrices = () => {
+    const empty = createEmptyStationMap();
+    setStationPrices(empty);
+    try {
+      window.localStorage.removeItem(STATION_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const brandComparison = useMemo(() => {
+    const parsePos = (s: string): number | null => {
+      const n = Number(s);
+      return s.trim() && Number.isFinite(n) && n >= 1500 && n <= 15000
+        ? Math.round(n)
+        : null;
+    };
+
+    const ea92Vals: number[] = [];
+    const ea95Vals: number[] = [];
+    const dieVals: number[] = [];
+
+    const chartRows: Array<{
+      name: string;
+      EA92: number | null;
+      EA95: number | null;
+      Diesel: number | null;
+    }> = [];
+
+    if (
+      state.khGasoline !== null ||
+      state.khGasolineSuper !== null ||
+      state.khDiesel !== null
+    ) {
+      chartRows.push({
+        name: 'MOC (LIVE)',
+        EA92: state.khGasoline,
+        EA95: state.khGasolineSuper,
+        Diesel: state.khDiesel,
+      });
+    }
+
+    let enteredCount = 0;
+    for (const b of STATION_BRANDS) {
+      const entry = stationPrices[b.id];
+      const v92 = parsePos(entry.ea92);
+      const v95 = parsePos(entry.ea95);
+      const vDie = parsePos(entry.diesel);
+      if (v92 !== null) ea92Vals.push(v92);
+      if (v95 !== null) ea95Vals.push(v95);
+      if (vDie !== null) dieVals.push(vDie);
+      if (v92 !== null || v95 !== null || vDie !== null) {
+        enteredCount++;
+        chartRows.push({
+          name: b.shortName,
+          EA92: v92,
+          EA95: v95,
+          Diesel: vDie,
+        });
+      }
+    }
+
+    return {
+      minEa92: ea92Vals.length >= 2 ? Math.min(...ea92Vals) : null,
+      minEa95: ea95Vals.length >= 2 ? Math.min(...ea95Vals) : null,
+      minDiesel: dieVals.length >= 2 ? Math.min(...dieVals) : null,
+      enteredCount,
+      chartRows,
+    };
+  }, [stationPrices, state.khGasoline, state.khGasolineSuper, state.khDiesel]);
+
   return (
-    <div className="rounded-2xl border border-indigo-500/35 bg-indigo-950/25 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-indigo-300" />
-          <h3 className="text-sm font-bold text-indigo-100">
-            AI ព្យាករណ៍និន្នាការតម្លៃប្រេងកម្ពុជាជុំបន្ទាប់ (ថ្ងៃទី ១ / ១១ / ២១)
-          </h3>
+    <div className="space-y-4">
+      <div className="rounded-2xl border border-indigo-500/35 bg-indigo-950/25 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-indigo-300" />
+            <h3 className="text-sm font-bold text-indigo-100">
+              AI ព្យាករណ៍និន្នាការតម្លៃប្រេងកម្ពុជាជុំបន្ទាប់ (ថ្ងៃទី ១ / ១១ / ២១)
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onRunAiAnalysis}
+            disabled={aiLoading}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/25 px-3 py-1.5 text-xs font-semibold text-indigo-100 hover:bg-indigo-500/35 disabled:opacity-60"
+          >
+            {aiLoading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            ព្យាករណ៍ដោយ Gemini AI
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={onRunAiAnalysis}
-          disabled={aiLoading}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-500/25 px-3 py-1.5 text-xs font-semibold text-indigo-100 hover:bg-indigo-500/35 disabled:opacity-60"
-        >
-          {aiLoading ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+
+        <p className="mt-2.5 text-xs leading-relaxed text-slate-200">
+          {state.aiRiskAnalysis?.fuelNextRoundForecastKm ? (
+            state.aiRiskAnalysis.fuelNextRoundForecastKm
+          ) : brentEmaTrend ? (
+            <>
+              ផ្អែកលើ Brent (
+              {state.brentOil !== null ? `$${state.brentOil.toFixed(2)}` : '--'}) &
+              WTI ({state.wtiOil !== null ? `$${state.wtiOil.toFixed(2)}` : '--'}) បម្រែបម្រួលក្រាប {state.timeframe.toUpperCase()}{' '}
+              <strong
+                className={
+                  brentEmaTrend.diffPct >= 0 ? 'text-rose-300' : 'text-emerald-300'
+                }
+              >
+                {brentEmaTrend.diffPct >= 0 ? '+' : ''}
+                {brentEmaTrend.diffPct.toFixed(2)}%
+              </strong>{' '}
+              រួមជាមួយអត្រា USD/KHR (
+              {effectiveUsdKhr ? `${effectiveUsdKhr.toLocaleString()} ៛` : '--'}) ➔
+              និន្នាការប្រេងជុំបន្ទាប់អាច{' '}
+              <strong>
+                {brentEmaTrend.bull
+                  ? 'មានសម្ពាធឡើងថ្លៃបន្តិច (Bullish EMA)'
+                  : 'មាននិន្នាការចុះ ឬថេរ (Bearish/Flat EMA)'}
+              </strong>
+              ។ ចុច «ព្យាករណ៍ដោយ Gemini AI» ដើម្បីទទួលការវិភាគស៊ីជម្រៅ។
+            </>
           ) : (
-            <Sparkles className="h-3.5 w-3.5" />
+            'សូមចុច «ព្យាករណ៍ដោយ Gemini AI» បន្ទាប់ពីទាញទិន្នន័យ Brent/WTI និង USD/KHR រួច។'
           )}
-          ព្យាករណ៍ដោយ Gemini AI
-        </button>
+        </p>
       </div>
 
-      <p className="mt-2.5 text-xs leading-relaxed text-slate-200">
-        {state.aiRiskAnalysis?.fuelNextRoundForecastKm ? (
-          state.aiRiskAnalysis.fuelNextRoundForecastKm
-        ) : brentEmaTrend ? (
-          <>
-            ផ្អែកលើ Brent (
-            {state.brentOil !== null ? `$${state.brentOil.toFixed(2)}` : '--'}) &
-            WTI ({state.wtiOil !== null ? `$${state.wtiOil.toFixed(2)}` : '--'}) បម្រែបម្រួលក្រាប {state.timeframe.toUpperCase()}{' '}
-            <strong
-              className={
-                brentEmaTrend.diffPct >= 0 ? 'text-rose-300' : 'text-emerald-300'
-              }
-            >
-              {brentEmaTrend.diffPct >= 0 ? '+' : ''}
-              {brentEmaTrend.diffPct.toFixed(2)}%
-            </strong>{' '}
-            រួមជាមួយអត្រា USD/KHR (
-            {effectiveUsdKhr ? `${effectiveUsdKhr.toLocaleString()} ៛` : '--'}) ➔
-            និន្នាការប្រេងជុំបន្ទាប់អាច{' '}
-            <strong>
-              {brentEmaTrend.bull
-                ? 'មានសម្ពាធឡើងថ្លៃបន្តិច (Bullish EMA)'
-                : 'មាននិន្នាការចុះ ឬថេរ (Bearish/Flat EMA)'}
-            </strong>
-            ។ ចុច «ព្យាករណ៍ដោយ Gemini AI» ដើម្បីទទួលការវិភាគស៊ីជម្រៅ។
-          </>
-        ) : (
-          'សូមចុច «ព្យាករណ៍ដោយ Gemini AI» បន្ទាប់ពីទាញទិន្នន័យ Brent/WTI និង USD/KHR រួច។'
+      <div className="rounded-2xl border border-slate-800 bg-[#101828] p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Fuel className="h-4 w-4 text-amber-400" />
+            <div>
+              <h3 className="text-sm font-bold text-slate-100">
+                ប្រៀបធៀបតម្លៃពិដាន MOC (ផ្ទាល់) vs ក្រុមហ៊ុនស្ថានីយ
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                ក្រុមហ៊ុនឯកជនមិនផ្ដល់ API សាធារណៈទេ — អ្នកអាចកត់ត្រាតម្លៃជាក់ស្ដែងនៅស្ថានីយជិតអ្នកដើម្បីប្រៀបធៀបនឹងពិដាន MOC
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={resetStationPrices}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-800"
+          >
+            <RotateCcw className="h-3 w-3" />
+            សម្អាតតម្លៃ
+          </button>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[640px] text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-800 text-[11px] text-slate-400">
+                <th className="py-2 pr-3 font-semibold">ក្រុមហ៊ុន / ប្រភព</th>
+                <th className="py-2 px-2 font-semibold">ស្ថានភាពទិន្នន័យ</th>
+                <th className="py-2 px-2 font-semibold">សាំង 92 (៛/L)</th>
+                <th className="py-2 px-2 font-semibold">សាំង 95 (៛/L)</th>
+                <th className="py-2 pl-2 font-semibold">ម៉ាស៊ូត (៛/L)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70">
+              <tr className="bg-emerald-950/15">
+                <td className="py-2.5 pr-3 font-bold text-emerald-300">
+                  <div className="flex items-center gap-1.5">
+                    <span>{state.khFuelSource || 'ក្រសួងពាណិជ្ជកម្ម (MOC)'}</span>
+                    <a
+                      href="https://moc.gov.kh/kh"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-emerald-400 hover:text-emerald-200"
+                      title="moc.gov.kh"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                </td>
+                <td className="py-2.5 px-2 text-[11px] text-emerald-300/90">
+                  ទាញស្វ័យប្រវត្តិ (LIVE){state.khFuelAsOf ? ` · ${state.khFuelAsOf}` : ''}
+                </td>
+                <td className="py-2.5 px-2 font-mono font-bold text-slate-100">
+                  {state.khGasoline !== null ? `${state.khGasoline.toLocaleString()} ៛` : '--'}
+                </td>
+                <td className="py-2.5 px-2 font-mono font-bold text-slate-100">
+                  {state.khGasolineSuper !== null
+                    ? `${state.khGasolineSuper.toLocaleString()} ៛`
+                    : '--'}
+                </td>
+                <td className="py-2.5 pl-2 font-mono font-bold text-slate-100">
+                  {state.khDiesel !== null ? `${state.khDiesel.toLocaleString()} ៛` : '--'}
+                </td>
+              </tr>
+
+              {STATION_BRANDS.map((brand) => {
+                const entry = stationPrices[brand.id];
+                const d92 = formatDiffVsMoc(entry.ea92, state.khGasoline);
+                const d95 = formatDiffVsMoc(entry.ea95, state.khGasolineSuper);
+                const dDie = formatDiffVsMoc(entry.diesel, state.khDiesel);
+                const n92 = Number(entry.ea92);
+                const n95 = Number(entry.ea95);
+                const nDie = Number(entry.diesel);
+                const isBest92 =
+                  brandComparison.minEa92 !== null &&
+                  entry.ea92.trim() !== '' &&
+                  Math.round(n92) === brandComparison.minEa92;
+                const isBest95 =
+                  brandComparison.minEa95 !== null &&
+                  entry.ea95.trim() !== '' &&
+                  Math.round(n95) === brandComparison.minEa95;
+                const isBestDie =
+                  brandComparison.minDiesel !== null &&
+                  entry.diesel.trim() !== '' &&
+                  Math.round(nDie) === brandComparison.minDiesel;
+                return (
+                  <tr key={brand.id} className="hover:bg-slate-900/50">
+                    <td className="py-2.5 pr-3">
+                      <div className="font-semibold text-slate-200">{brand.name}</div>
+                      <div className="mt-0.5 flex items-center gap-2">
+                        <a
+                          href={brand.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[10px] text-sky-400 hover:text-sky-300"
+                        >
+                          {brand.linkLabel}
+                          <ExternalLink className="h-2.5 w-2.5" />
+                        </a>
+                        {entry.updatedAt && (
+                          <span className="text-[10px] text-slate-500">
+                            · {entry.updatedAt}
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-2 text-[11px] text-slate-400">
+                      {brand.statusKm}
+                    </td>
+                    <td className="py-2.5 px-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="បញ្ចូល..."
+                        value={entry.ea92}
+                        onChange={(e) =>
+                          updateStationField(brand.id, 'ea92', e.target.value)
+                        }
+                        className={`w-24 rounded-lg border bg-[#0B1220] px-2 py-1 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none ${
+                          isBest92
+                            ? 'border-emerald-500/70 focus:border-emerald-400'
+                            : 'border-slate-700 focus:border-amber-500'
+                        }`}
+                      />
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-[10px]">
+                        {d92 && (
+                          <span className={isBest92 ? 'text-emerald-300' : 'text-amber-300'}>
+                            {d92}
+                          </span>
+                        )}
+                        {isBest92 && (
+                          <span className="rounded bg-emerald-500/20 px-1 text-[9px] font-bold text-emerald-300">
+                            ថោកបំផុត
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="បញ្ចូល..."
+                        value={entry.ea95}
+                        onChange={(e) =>
+                          updateStationField(brand.id, 'ea95', e.target.value)
+                        }
+                        className={`w-24 rounded-lg border bg-[#0B1220] px-2 py-1 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none ${
+                          isBest95
+                            ? 'border-emerald-500/70 focus:border-emerald-400'
+                            : 'border-slate-700 focus:border-amber-500'
+                        }`}
+                      />
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-[10px]">
+                        {d95 && (
+                          <span className={isBest95 ? 'text-emerald-300' : 'text-amber-300'}>
+                            {d95}
+                          </span>
+                        )}
+                        {isBest95 && (
+                          <span className="rounded bg-emerald-500/20 px-1 text-[9px] font-bold text-emerald-300">
+                            ថោកបំផុត
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="py-2.5 pl-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="បញ្ចូល..."
+                        value={entry.diesel}
+                        onChange={(e) =>
+                          updateStationField(brand.id, 'diesel', e.target.value)
+                        }
+                        className={`w-24 rounded-lg border bg-[#0B1220] px-2 py-1 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none ${
+                          isBestDie
+                            ? 'border-emerald-500/70 focus:border-emerald-400'
+                            : 'border-slate-700 focus:border-amber-500'
+                        }`}
+                      />
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-[10px]">
+                        {dDie && (
+                          <span className={isBestDie ? 'text-emerald-300' : 'text-amber-300'}>
+                            {dDie}
+                          </span>
+                        )}
+                        {isBestDie && (
+                          <span className="rounded bg-emerald-500/20 px-1 text-[9px] font-bold text-emerald-300">
+                            ថោកបំផុត
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Recharts grouped bar comparison chart */}
+        {brandComparison.chartRows.length > 0 && (
+          <div className="mt-4 rounded-xl border border-slate-800/80 bg-[#0B1220] p-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="font-semibold text-slate-200">
+                ក្រាហ្វិកប្រៀបធៀបតម្លៃប្រេង (៛/លីត្រ) — MOC vs ស្ថានីយ
+              </span>
+              {brandComparison.enteredCount === 0 && (
+                <span className="text-slate-400">
+                  បញ្ចូលតម្លៃស្ថានីយខាងលើដើម្បីប្រៀបធៀបជាមួយពិដាន MOC
+                </span>
+              )}
+            </div>
+            <div className="h-[210px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={brandComparison.chartRows}
+                  margin={{top: 8, right: 12, left: 4, bottom: 0}}
+                >
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    stroke="#1e293b"
+                    vertical={false}
+                  />
+                  <XAxis
+                    dataKey="name"
+                    tick={{fill: '#cbd5e1', fontSize: 11}}
+                    tickLine={false}
+                    axisLine={{stroke: '#334155'}}
+                  />
+                  <YAxis
+                    domain={['auto', 'auto']}
+                    tick={{fill: '#94a3b8', fontSize: 10}}
+                    tickLine={false}
+                    axisLine={false}
+                    width={54}
+                    tickFormatter={(v: number) => `${v.toLocaleString()}៛`}
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#0B1220',
+                      borderColor: '#334155',
+                      borderRadius: '0.75rem',
+                      fontSize: '12px',
+                    }}
+                    formatter={(val: unknown) =>
+                      typeof val === 'number'
+                        ? [`${val.toLocaleString()} ៛/L`, '']
+                        : ['--', '']
+                    }
+                  />
+                  <Legend wrapperStyle={{fontSize: '11px'}} />
+                  <Bar
+                    dataKey="EA92"
+                    name="សាំង 92"
+                    fill="#10b981"
+                    radius={[4, 4, 0, 0]}
+                    maxBarSize={28}
+                  />
+                  <Bar
+                    dataKey="EA95"
+                    name="សាំង 95"
+                    fill="#f59e0b"
+                    radius={[4, 4, 0, 0]}
+                    maxBarSize={28}
+                  />
+                  <Bar
+                    dataKey="Diesel"
+                    name="ម៉ាស៊ូត"
+                    fill="#38bdf8"
+                    radius={[4, 4, 0, 0]}
+                    maxBarSize={28}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
         )}
-      </p>
+      </div>
     </div>
   );
 }

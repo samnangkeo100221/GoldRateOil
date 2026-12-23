@@ -38,6 +38,7 @@ import {
   googleProvider,
   testFirestoreConnection,
   handleFirestoreError,
+  isFirestoreOfflineError,
   OperationType,
 } from '@/lib/firebase';
 
@@ -82,18 +83,29 @@ export function useMarketAccess(
   // 1. Test connection & subscribe to Firebase Auth state
   useEffect(() => {
     testFirestoreConnection();
-    const unsub = onAuthStateChanged(auth, async (currUser) => {
-      setUser(currUser);
-      setAuthReady(true);
+    let disposed = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let onlineHandler: (() => void) | null = null;
 
-      if (!currUser || !ID_REGEX.test(currUser.uid) || currUser.uid.length > 128) {
-        setMyGrant(null);
+    const cleanupRetry = () => {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (onlineHandler && typeof window !== 'undefined') {
+        window.removeEventListener('online', onlineHandler);
+        onlineHandler = null;
+      }
+    };
+
+    const ensureViewerGrant = async (currUser: User, attempt = 0) => {
+      if (disposed || !ID_REGEX.test(currUser.uid) || currUser.uid.length > 128) {
         return;
       }
-
       const grantPath = `viewer_grants/${currUser.uid}`;
       try {
         const snap = await getDoc(doc(db, 'viewer_grants', currUser.uid));
+        if (disposed) return;
         if (!snap.exists()) {
           const isBootstrap =
             currUser.emailVerified &&
@@ -116,14 +128,49 @@ export function useMarketAccess(
           });
         }
       } catch (err) {
+        if (isFirestoreOfflineError(err)) {
+          if (attempt < 2 && !disposed) {
+            const delayMs = attempt === 0 ? 2500 : 6000;
+            retryTimer = setTimeout(() => {
+              void ensureViewerGrant(currUser, attempt + 1);
+            }, delayMs);
+          } else if (typeof window !== 'undefined' && !disposed) {
+            onlineHandler = () => {
+              cleanupRetry();
+              void ensureViewerGrant(currUser, 0);
+            };
+            window.addEventListener('online', onlineHandler, { once: true });
+          }
+          console.warn(
+            `Deferred ${grantPath} sync while Firestore is offline.`
+          );
+          return;
+        }
         try {
           handleFirestoreError(err, OperationType.WRITE, grantPath);
         } catch {
           // logged via handleFirestoreError
         }
       }
+    };
+
+    const unsub = onAuthStateChanged(auth, (currUser) => {
+      cleanupRetry();
+      setUser(currUser);
+      setAuthReady(true);
+
+      if (!currUser || !ID_REGEX.test(currUser.uid) || currUser.uid.length > 128) {
+        setMyGrant(null);
+        return;
+      }
+
+      void ensureViewerGrant(currUser, 0);
     });
-    return () => unsub();
+    return () => {
+      disposed = true;
+      cleanupRetry();
+      unsub();
+    };
   }, []);
 
   // 2. Live listener on current user's grant document (detects instant revocation or role changes)
@@ -140,6 +187,7 @@ export function useMarketAccess(
         }
       },
       (err) => {
+        if (isFirestoreOfflineError(err)) return;
         try {
           handleFirestoreError(err, OperationType.GET, grantPath);
         } catch {
@@ -165,6 +213,7 @@ export function useMarketAccess(
         }
       },
       (err) => {
+        if (isFirestoreOfflineError(err)) return;
         try {
           handleFirestoreError(err, OperationType.GET, overridePath);
         } catch {
@@ -194,6 +243,7 @@ export function useMarketAccess(
         setAllGrants(items);
       },
       (err) => {
+        if (isFirestoreOfflineError(err)) return;
         try {
           handleFirestoreError(err, OperationType.LIST, listPath);
         } catch {

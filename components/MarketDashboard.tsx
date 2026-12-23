@@ -68,6 +68,10 @@ import {
 } from '@/components/UnifiedCenterPanels';
 import AiForecastStudio from '@/components/AiForecastStudio';
 import IctFvgAutoSignalPanel from '@/components/IctFvgAutoSignalPanel';
+import HistoricalPriceChart from '@/components/HistoricalPriceChart';
+import MacroNewsTicker from '@/components/MacroNewsTicker';
+import LivePriceTickerBar from '@/components/LivePriceTickerBar';
+import TelegramServerAutoCard from '@/components/TelegramServerAutoCard';
 import {
   MarketState,
   DEFAULT_MARKET_STATE,
@@ -1096,17 +1100,11 @@ export default function MarketDashboard() {
               const isInitial =
                 prev.interRate === null && prev.acledaSell === null;
               const interMet =
-                interDelta !== null &&
-                Math.abs(interDelta) > 0 &&
-                Math.abs(interDelta) >= minKhr;
+                interDelta !== null && Math.abs(interDelta) > minKhr;
               const sellMet =
-                sellDelta !== null &&
-                Math.abs(sellDelta) > 0 &&
-                Math.abs(sellDelta) >= minKhr;
+                sellDelta !== null && Math.abs(sellDelta) > minKhr;
               const buyMet =
-                buyDelta !== null &&
-                Math.abs(buyDelta) > 0 &&
-                Math.abs(buyDelta) >= minKhr;
+                buyDelta !== null && Math.abs(buyDelta) > minKhr;
               const metThreshold = interMet || sellMet || buyMet;
 
               if (isInitial || forceUpdate || metThreshold) {
@@ -1272,9 +1270,7 @@ export default function MarketDashboard() {
                   : null;
               const isInitial = prev.goldOz === null;
               const metThreshold =
-                goldDelta !== null &&
-                Math.abs(goldDelta) > 0 &&
-                Math.abs(goldDelta) >= minUsd;
+                goldDelta !== null && Math.abs(goldDelta) > minUsd;
 
               if (isInitial || forceUpdate || metThreshold) {
                 const deltaSummary =
@@ -1367,21 +1363,13 @@ export default function MarketDashboard() {
                 prev.khGasoline === null &&
                 prev.khDiesel === null;
               const brentMet =
-                brentDelta !== null &&
-                Math.abs(brentDelta) > 0 &&
-                Math.abs(brentDelta) >= minOilUsd;
+                brentDelta !== null && Math.abs(brentDelta) > minOilUsd;
               const wtiMet =
-                wtiDelta !== null &&
-                Math.abs(wtiDelta) > 0 &&
-                Math.abs(wtiDelta) >= minOilUsd;
+                wtiDelta !== null && Math.abs(wtiDelta) > minOilUsd;
               const gasMet =
-                gasDelta !== null &&
-                Math.abs(gasDelta) > 0 &&
-                Math.abs(gasDelta) >= minFuelKhr;
+                gasDelta !== null && Math.abs(gasDelta) > minFuelKhr;
               const dieMet =
-                dieDelta !== null &&
-                Math.abs(dieDelta) > 0 &&
-                Math.abs(dieDelta) >= minFuelKhr;
+                dieDelta !== null && Math.abs(dieDelta) > minFuelKhr;
               const metThreshold = brentMet || wtiMet || gasMet || dieMet;
 
               if (isInitial || forceUpdate || metThreshold) {
@@ -2980,7 +2968,115 @@ export default function MarketDashboard() {
             })}
           </div>
         </div>
+
+        {/* Frozen Live Price Ticker Strip with motion entry animations & pulse indicators */}
+        <LivePriceTickerBar
+          lang={lang}
+          anyRefreshing={
+            isRefreshing ||
+            refreshingAsset.forex ||
+            refreshingAsset.gold ||
+            refreshingAsset.fuel
+          }
+          lastUpdatedLabel={
+            state.goldUpdatedAt || state.forexUpdatedAt || state.fuelUpdatedAt
+          }
+          onSelectPage={(page) => handleSelectPage(page)}
+          entries={[
+            {
+              id: 'usdkhr',
+              targetPage: 'forex',
+              label: 'USD/KHR',
+              value: state.interRate,
+              formatted:
+                state.interRate !== null ? state.interRate.toFixed(2) : '--',
+              unit: '៛',
+              changePct: state.fxChangePct,
+              isOpen: isAssetMarketOpen('forex', nowMs),
+              isRefreshing: refreshingAsset.forex,
+            },
+            {
+              id: 'acleda',
+              targetPage: 'forex',
+              label: 'ACLEDA',
+              value: state.acledaSell,
+              formatted:
+                state.acledaBuy !== null && state.acledaSell !== null
+                  ? `${state.acledaBuy}/${state.acledaSell}`
+                  : state.acledaSell !== null
+                    ? `${state.acledaSell}`
+                    : '--',
+              unit: '៛',
+              isOpen: isAssetMarketOpen('forex', nowMs),
+              isRefreshing: refreshingAsset.forex,
+            },
+            {
+              id: 'xauusd',
+              targetPage: 'gold',
+              label: 'XAU/USD',
+              value: state.goldOz,
+              formatted:
+                state.goldOz !== null
+                  ? `$${state.goldOz.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`
+                  : '--',
+              unit: '/oz',
+              isOpen: isAssetMarketOpen('gold', nowMs),
+              isRefreshing: refreshingAsset.gold,
+            },
+            {
+              id: 'brent',
+              targetPage: 'fuel',
+              label: 'BRENT',
+              value: state.brentOil,
+              formatted:
+                state.brentOil !== null ? `$${state.brentOil.toFixed(2)}` : '--',
+              isOpen: isAssetMarketOpen('fuel', nowMs),
+              isRefreshing: refreshingAsset.fuel,
+            },
+            {
+              id: 'wti',
+              targetPage: 'fuel',
+              label: 'WTI',
+              value: state.wtiOil,
+              formatted:
+                state.wtiOil !== null ? `$${state.wtiOil.toFixed(2)}` : '--',
+              isOpen: isAssetMarketOpen('fuel', nowMs),
+              isRefreshing: refreshingAsset.fuel,
+            },
+            {
+              id: 'khfuel',
+              targetPage: 'fuel',
+              label: lang === 'en' ? 'KH FUEL' : 'សាំង KH',
+              value: state.khGasoline,
+              formatted:
+                state.khGasoline !== null
+                  ? `${state.khGasoline.toLocaleString('en-US')}`
+                  : '--',
+              unit: '៛',
+              secondary:
+                state.khDiesel !== null
+                  ? `/ ${state.khDiesel.toLocaleString('en-US')}៛`
+                  : null,
+              isOpen: isAssetMarketOpen('fuel', nowMs),
+              isRefreshing: refreshingAsset.fuel,
+            },
+            {
+              id: 'dxy',
+              targetPage: 'forex',
+              label: 'DXY',
+              value: state.dxyPrice,
+              formatted:
+                state.dxyPrice !== null ? state.dxyPrice.toFixed(2) : '--',
+              changePct: state.dxyChangePct,
+              isOpen: isAssetMarketOpen('forex', nowMs),
+              isRefreshing: refreshingAsset.forex,
+            },
+          ]}
+        />
       </header>
+
+      {/* Live Macroeconomic & Financial News Ticker with Search Grounding (Cambodia & Global) */}
+      <MacroNewsTicker />
 
       {/* Scrollable Control Toolbar (Theme, Language, View Mode, Auto-Refresh, Speech Sound, Chart Controls) */}
       <div className="bg-slate-100/90 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-800">
@@ -4172,10 +4268,14 @@ export default function MarketDashboard() {
 
             {/* FOREX UNIFIED EXTENSION: ACLEDA vs NBC + Major FX, DXY (EMA 20/50 & RSI 14) & Multi-Currency Converter */}
             {state.activePage === 'forex' && (
-              <div className="lg:col-span-2">
+              <div className="lg:col-span-2 space-y-4">
                 <ForexDxyMultiConverterSection
                   state={state}
                   effectiveUsdKhr={effectiveUsdKhr}
+                />
+                <HistoricalPriceChart
+                  defaultMode="forex"
+                  goldPremiumPerTael={state.khGoldPremiumPerTael}
                 />
               </div>
             )}
@@ -4279,6 +4379,12 @@ export default function MarketDashboard() {
                     }
                     isSendingTelegram={isSendingTelegram}
                     effectiveUsdKhr={effectiveUsdKhr}
+                    goldPremiumPerTael={state.khGoldPremiumPerTael}
+                  />
+                </div>
+                <div className="lg:col-span-2">
+                  <HistoricalPriceChart
+                    defaultMode="gold"
                     goldPremiumPerTael={state.khGoldPremiumPerTael}
                   />
                 </div>
@@ -5422,6 +5528,10 @@ export default function MarketDashboard() {
                       )}
                     </div>
                   </AdminAuthGuard>
+
+                  <TelegramServerAutoCard
+                    chatId={state.telegramChatId || telegramChatId}
+                  />
 
                   <pre className="whitespace-pre-wrap text-xs leading-relaxed p-4 rounded-xl bg-slate-900 text-emerald-300 border border-slate-800 font-mono tabular-nums overflow-x-auto">
                     {buildTelegramText()}
