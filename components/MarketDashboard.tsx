@@ -80,11 +80,11 @@ import TelegramCardPreview from '@/components/TelegramCardPreview';
 import {doc, getDoc, setDoc, serverTimestamp} from 'firebase/firestore';
 import {db} from '@/lib/firebase';
 import {
-  buildTelegramPriceAlertCards,
   buildTelegramReportV10,
   buildTelegramReportV10Markdown,
   buildTelegramTargetAlertCards,
   buildTelegramTestAlertCards,
+  TelegramAssetKey,
   TelegramReportInput,
 } from '@/lib/telegram-report';
 import {
@@ -1083,6 +1083,73 @@ export default function MarketDashboard() {
     [telegramChatId, user, isOwner, getIdToken]
   );
 
+  const buildSnapshotTelegramInput = (
+    snap: MarketState,
+    options?: {
+      updatedAssets?: TelegramAssetKey[];
+      triggerNote?: string;
+      urgency?: 'NORMAL' | 'HIGH' | 'EXTREME';
+      acledaSellDelta?: number | null;
+      interDelta?: number | null;
+      goldDelta?: number | null;
+      goldChangePct?: number | null;
+      brentDelta?: number | null;
+      wtiDelta?: number | null;
+    }
+  ): TelegramReportInput => {
+    const brentChangePct =
+      snap.brentSeries.length >= 2 && snap.brentSeries[0] > 0
+        ? Number(
+            (
+              ((snap.brentSeries[snap.brentSeries.length - 1] -
+                snap.brentSeries[0]) /
+                snap.brentSeries[0]) *
+              100
+            ).toFixed(2)
+          )
+        : null;
+    const mappedNews = (snap.newsItems || []).map((item) => {
+      const scope = (item.scope || '').toUpperCase();
+      const isCambodia =
+        scope.includes('KH') ||
+        scope.includes('CAMBODIA') ||
+        scope.includes('LOCAL') ||
+        scope.includes('កម្ពុជា');
+      return {
+        region: (isCambodia ? 'CAMBODIA' : 'GLOBAL') as 'CAMBODIA' | 'GLOBAL',
+        title: item.title,
+      };
+    });
+    return {
+      acledaBuy: snap.acledaBuy,
+      acledaSell: snap.acledaSell,
+      acledaSellDelta: options?.acledaSellDelta ?? null,
+      marketBuy: snap.marketBuy,
+      marketSell: snap.marketSell,
+      interRate: snap.interRate,
+      interDelta: options?.interDelta ?? null,
+      goldOz: snap.goldOz,
+      goldDelta: options?.goldDelta ?? null,
+      goldChangePct: options?.goldChangePct ?? null,
+      khGoldPremiumPerTael: snap.khGoldPremiumPerTael || 0,
+      khGasoline: snap.khGasoline,
+      khDiesel: snap.khDiesel,
+      brentOil: snap.brentOil,
+      brentDelta: options?.brentDelta ?? null,
+      brentChangePct,
+      wtiOil: snap.wtiOil,
+      wtiDelta: options?.wtiDelta ?? null,
+      interSeries: snap.interSeries,
+      interOhlc: snap.interOhlc,
+      goldSeries: snap.goldSeries,
+      goldOhlc: snap.goldOhlc,
+      newsItems: mappedNews,
+      updatedAssets: options?.updatedAssets,
+      triggerNote: options?.triggerNote,
+      urgency: options?.urgency,
+    };
+  };
+
   // Check user-configured Price Alerts for a single independently updated asset
   const checkAlertsForAsset = useCallback(
     (
@@ -1388,35 +1455,21 @@ export default function MarketDashboard() {
                     prev.autoTelegramEnabled &&
                     prev.autoTelegramOnPriceChange
                   ) {
-                    const fxPct =
-                      prev.interRate && prev.interRate > 0 && interDelta !== null
-                        ? (interDelta / prev.interRate) * 100
-                        : null;
-                    const fxCards = buildTelegramPriceAlertCards({
-                      asset: 'forex',
-                      title: 'អាប់ដេតអត្រាប្តូរប្រាក់ USD/KHR',
-                      deltaSummary,
-                      primaryDelta,
-                      pctChange: fxPct,
-                      metrics: [
-                        {
-                          label: 'ACLEDA',
-                          value: `ទិញ ${nextSnapshot.acledaBuy ?? '--'} | លក់ ${nextSnapshot.acledaSell ?? '--'} ៛`,
-                        },
-                        {
-                          label: 'Forex អន្តរជាតិ',
-                          value:
-                            nextSnapshot.interRate !== null
-                              ? `${nextSnapshot.interRate.toFixed(2)} ៛`
-                              : '--',
-                        },
-                      ],
-                      timestamp: fullDateTime,
+                    const fxReport = buildSnapshotTelegramInput(nextSnapshot, {
+                      updatedAssets: ['forex'],
+                      triggerNote: `អត្រាប្តូរប្រាក់ប្រែប្រួល: ${deltaSummary}`,
+                      urgency: 'NORMAL',
+                      acledaSellDelta: sellDelta,
+                      interDelta,
                     });
-                    void dispatchAutoTelegram(fxCards.markdown, 'price_forex', {
-                      parseMode: 'MarkdownV2',
-                      plainFallback: fxCards.plain,
-                    });
+                    void dispatchAutoTelegram(
+                      buildTelegramReportV10Markdown(fxReport),
+                      'price_forex',
+                      {
+                        parseMode: 'MarkdownV2',
+                        plainFallback: buildTelegramReportV10(fxReport),
+                      }
+                    );
                   }
                 } else if (!silent && forceUpdate) {
                   showToast(
@@ -1481,36 +1534,30 @@ export default function MarketDashboard() {
                     prev.autoTelegramEnabled &&
                     prev.autoTelegramOnPriceChange
                   ) {
-                    const estTael =
-                      (data.goldOz / 31.1035) * 37.5 +
-                      (prev.khGoldPremiumPerTael || 0);
                     const goldPct =
                       prev.goldOz && prev.goldOz > 0
-                        ? (goldDelta / prev.goldOz) * 100
+                        ? Number(((goldDelta / prev.goldOz) * 100).toFixed(2))
                         : null;
-                    const goldCards = buildTelegramPriceAlertCards({
-                      asset: 'gold',
-                      title: 'អាប់ដេតតម្លៃមាស XAU/USD',
-                      deltaSummary,
-                      primaryDelta: goldDelta,
-                      pctChange: goldPct,
-                      urgency: Math.abs(goldDelta) >= 100 ? 'EXTREME' : Math.abs(goldDelta) >= 50 ? 'HIGH' : 'NORMAL',
-                      metrics: [
-                        {
-                          label: 'មាសពិភពលោក',
-                          value: `$${data.goldOz.toFixed(2)} / oz`,
-                        },
-                        {
-                          label: 'ប៉ាន់ស្មានកម្ពុជា',
-                          value: `$${estTael.toFixed(2)} / តម្លឹង`,
-                        },
-                      ],
-                      timestamp: fullDateTime,
+                    const goldReport = buildSnapshotTelegramInput(nextSnapshot, {
+                      updatedAssets: ['gold'],
+                      triggerNote: `តម្លៃមាសប្រែប្រួល: ${deltaSummary}`,
+                      urgency:
+                        Math.abs(goldDelta) >= 100
+                          ? 'EXTREME'
+                          : Math.abs(goldDelta) >= 50
+                            ? 'HIGH'
+                            : 'NORMAL',
+                      goldDelta,
+                      goldChangePct: goldPct,
                     });
-                    void dispatchAutoTelegram(goldCards.markdown, 'price_gold', {
-                      parseMode: 'MarkdownV2',
-                      plainFallback: goldCards.plain,
-                    });
+                    void dispatchAutoTelegram(
+                      buildTelegramReportV10Markdown(goldReport),
+                      'price_gold',
+                      {
+                        parseMode: 'MarkdownV2',
+                        plainFallback: buildTelegramReportV10(goldReport),
+                      }
+                    );
                   }
                 } else if (!silent && forceUpdate) {
                   showToast(`បានអាប់ដេតតម្លៃមាស · ${fullDateTime}`, 'success');
@@ -1659,38 +1706,26 @@ export default function MarketDashboard() {
                     prev.autoTelegramEnabled &&
                     prev.autoTelegramOnPriceChange
                   ) {
-                    const brentPct =
-                      prev.brentOil && prev.brentOil > 0 && brentDelta !== null
-                        ? (brentDelta / prev.brentOil) * 100
-                        : null;
-                    const fuelCards = buildTelegramPriceAlertCards({
-                      asset: 'fuel',
-                      title: 'អាប់ដេតតម្លៃប្រេងឥន្ធនៈ',
-                      deltaSummary,
-                      primaryDelta,
-                      pctChange: brentPct,
+                    const fuelReport = buildSnapshotTelegramInput(nextSnapshot, {
+                      updatedAssets: ['fuel'],
+                      triggerNote: `តម្លៃប្រេងប្រែប្រួល: ${deltaSummary}`,
                       urgency:
                         brentDelta !== null && Math.abs(brentDelta) >= 3
                           ? 'EXTREME'
                           : brentDelta !== null && Math.abs(brentDelta) >= 1
                             ? 'HIGH'
                             : 'NORMAL',
-                      metrics: [
-                        {
-                          label: 'Brent / WTI',
-                          value: `${nextSnapshot.brentOil !== null ? `$${nextSnapshot.brentOil.toFixed(2)}` : '--'} | ${nextSnapshot.wtiOil !== null ? `$${nextSnapshot.wtiOil.toFixed(2)}` : '--'}`,
-                        },
-                        {
-                          label: 'កម្ពុជា',
-                          value: `សាំង ${nextSnapshot.khGasoline !== null ? `${nextSnapshot.khGasoline.toLocaleString()}៛` : '--'} | ម៉ាស៊ូត ${nextSnapshot.khDiesel !== null ? `${nextSnapshot.khDiesel.toLocaleString()}៛` : '--'}`,
-                        },
-                      ],
-                      timestamp: fullDateTime,
+                      brentDelta,
+                      wtiDelta,
                     });
-                    void dispatchAutoTelegram(fuelCards.markdown, 'price_fuel', {
-                      parseMode: 'MarkdownV2',
-                      plainFallback: fuelCards.plain,
-                    });
+                    void dispatchAutoTelegram(
+                      buildTelegramReportV10Markdown(fuelReport),
+                      'price_fuel',
+                      {
+                        parseMode: 'MarkdownV2',
+                        plainFallback: buildTelegramReportV10(fuelReport),
+                      }
+                    );
                   }
                 } else if (!silent && forceUpdate) {
                   showToast(`បានអាប់ដេតតម្លៃប្រេង · ${fullDateTime}`, 'success');

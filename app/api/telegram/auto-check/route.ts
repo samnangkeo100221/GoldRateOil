@@ -5,6 +5,7 @@ import {
   buildTelegramReportV10,
   buildTelegramReportV10Markdown,
   getTrendEmoji,
+  TelegramAssetKey,
   TelegramNewsEntry,
 } from '@/lib/telegram-report';
 import {translateHeadlinesToKhmer} from '@/lib/translate-khmer';
@@ -1046,41 +1047,85 @@ async function runAutoCheckCore(options: {
   }> = [];
   if (messages.length > 0) {
     const newsItems = await fetchLiveNewsForReport();
-    formattedMessages = messages.map((m) => {
-      const reportInput = {
-        acledaBuy: fx.acledaBuy ?? next.acledaBuy ?? null,
-        acledaSell: fx.acledaSell ?? next.acledaSell ?? null,
-        acledaSellDelta,
-        marketBuy: null,
-        marketSell: null,
-        interRate: fx.interRate ?? next.interRate ?? null,
-        interDelta,
-        goldOz: goldOz ?? next.goldAnchorOz ?? null,
-        goldDelta,
-        goldChangePct,
-        khGasoline: oil.khEa92 ?? next.khEa92 ?? null,
-        khDiesel: oil.khDiesel ?? next.khDiesel ?? null,
-        brentOil: oil.brent ?? next.brent ?? null,
-        brentDelta,
-        brentChangePct: oil.brentChangePct,
-        wtiOil: oil.wti ?? next.wti ?? null,
-        wtiDelta,
-        interSeries: fx.interSeries,
-        interOhlc: fx.interOhlc,
-        goldSeries: goldData.goldSeries,
-        goldOhlc: goldData.goldOhlc,
-        newsItems,
-        triggerNote: m.triggerNote,
-        urgency: m.urgency,
-        volatilityBadge: m.volatilityBadge,
-        nowMs,
-      };
-      return {
-        topic: m.topic,
+    const isSummaryOnly =
+      messages.length === 1 && messages[0].topic === 'summary';
+
+    const updatedAssets: TelegramAssetKey[] = [];
+    if (!isSummaryOnly) {
+      for (const m of messages) {
+        if (m.topic === 'forex' && !updatedAssets.includes('forex')) {
+          updatedAssets.push('forex');
+        } else if (
+          (m.topic === 'gold' || m.topic === 'gold_extreme') &&
+          !updatedAssets.includes('gold')
+        ) {
+          updatedAssets.push('gold');
+        } else if (
+          (m.topic === 'fuel' || m.topic === 'fuel_extreme') &&
+          !updatedAssets.includes('fuel')
+        ) {
+          updatedAssets.push('fuel');
+        }
+      }
+    }
+
+    const urgencyRank = {NORMAL: 0, HIGH: 1, EXTREME: 2};
+    const combinedUrgency = messages.reduce<'NORMAL' | 'HIGH' | 'EXTREME'>(
+      (best, curr) => {
+        const u = curr.urgency || 'NORMAL';
+        return urgencyRank[u] > urgencyRank[best] ? u : best;
+      },
+      'NORMAL'
+    );
+    const combinedBadges = messages
+      .map((m) => m.volatilityBadge)
+      .filter((b): b is string => Boolean(b && b.trim()));
+    const combinedNotes = messages
+      .map((m) => m.triggerNote)
+      .filter((n): n is string => Boolean(n && n.trim()));
+
+    const reportInput = {
+      acledaBuy: fx.acledaBuy ?? next.acledaBuy ?? null,
+      acledaSell: fx.acledaSell ?? next.acledaSell ?? null,
+      acledaSellDelta,
+      marketBuy: null,
+      marketSell: null,
+      interRate: fx.interRate ?? next.interRate ?? null,
+      interDelta,
+      goldOz: goldOz ?? next.goldAnchorOz ?? null,
+      goldDelta,
+      goldChangePct,
+      khGasoline: oil.khEa92 ?? next.khEa92 ?? null,
+      khDiesel: oil.khDiesel ?? next.khDiesel ?? null,
+      brentOil: oil.brent ?? next.brent ?? null,
+      brentDelta,
+      brentChangePct: oil.brentChangePct,
+      wtiOil: oil.wti ?? next.wti ?? null,
+      wtiDelta,
+      interSeries: fx.interSeries,
+      interOhlc: fx.interOhlc,
+      goldSeries: goldData.goldSeries,
+      goldOhlc: goldData.goldOhlc,
+      newsItems,
+      updatedAssets: isSummaryOnly ? undefined : updatedAssets,
+      triggerNote: combinedNotes.length > 0 ? combinedNotes.join(' | ') : undefined,
+      urgency: combinedUrgency,
+      volatilityBadge:
+        combinedBadges.length > 0 ? combinedBadges.join(' · ') : null,
+      nowMs,
+    };
+
+    const topicLabel = isSummaryOnly
+      ? 'summary'
+      : messages.map((m) => m.topic).join('+');
+
+    formattedMessages = [
+      {
+        topic: topicLabel,
         text: buildTelegramReportV10(reportInput),
         markdown: buildTelegramReportV10Markdown(reportInput),
-      };
-    });
+      },
+    ];
   }
 
   const sentResults: Array<{topic: string; ok: boolean; error?: string}> = [];

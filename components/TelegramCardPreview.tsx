@@ -141,7 +141,7 @@ export default function TelegramCardPreview({
   reportInput,
   onCopy,
 }: TelegramCardPreviewProps) {
-  const [mode, setMode] = useState<PreviewMode>('card');
+  const [mode, setMode] = useState<PreviewMode>('plain');
   const [copied, setCopied] = useState(false);
 
   const plainText = useMemo(
