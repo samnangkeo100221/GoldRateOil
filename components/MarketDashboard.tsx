@@ -3058,15 +3058,15 @@ export default function MarketDashboard() {
       {/* Frozen (Sticky) Top Header + Page Switcher Bar (អត្រា, មាស, ប្រេង, ផ្សេងៗ) */}
       <header className="sticky top-0 z-40 border-b-2 border-amber-400/80 bg-gradient-to-r from-[#0D253F] via-[#12385B] to-[#0F3D3E] text-white shadow-md">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-3 pb-2.5 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-6">
-            {/* Zone 1: Large Brand Title Showing All Words Clearly Without Truncation */}
+          <div className="flex flex-nowrap items-center justify-between gap-2 sm:gap-4">
+            {/* Zone 1: Brand Title on Row 1 */}
             <a
               href="#/forex"
               onClick={(e) => {
                 e.preventDefault();
                 handleSelectPage('forex');
               }}
-              className="text-lg sm:text-2xl md:text-3xl font-extrabold tracking-tight text-amber-300 hover:text-amber-200 transition-colors leading-snug"
+              className="min-w-0 truncate text-base sm:text-2xl md:text-3xl font-extrabold tracking-tight text-amber-300 hover:text-amber-200 transition-colors leading-snug"
             >
               {t(
                 'សំណាង បូរិន តាមដានទីផ្សារ',
@@ -3074,8 +3074,8 @@ export default function MarketDashboard() {
               )}
             </a>
 
-            {/* Zone 2: Quick Mute Sound Button + Primary Independent Refresh Action */}
-            <div className="flex items-center gap-2 shrink-0">
+            {/* Zone 2: Icon-only Mute Sound + Refresh Buttons aligned right on Row 1 */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -3108,22 +3108,17 @@ export default function MarketDashboard() {
                     ? 'ចុចដើម្បីបិទសម្លេងកុំឱ្យរំខាន'
                     : 'ចុចដើម្បីបើកសម្លេងអានវិញ'
                 }
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl border transition-colors cursor-pointer shrink-0 ${
                   state.soundEnabled
                     ? 'border-white/25 bg-white/10 hover:bg-white/20 text-white'
                     : 'border-rose-400/70 bg-rose-500/25 hover:bg-rose-500/35 text-rose-100'
                 }`}
               >
                 {state.soundEnabled ? (
-                  <Volume2 className="w-4 h-4 text-amber-300" />
+                  <Volume2 className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-amber-300" />
                 ) : (
-                  <VolumeX className="w-4 h-4 text-rose-300" />
+                  <VolumeX className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-rose-300" />
                 )}
-                <span>
-                  {state.soundEnabled
-                    ? t('បិទសម្លេង', 'Mute')
-                    : t('បានបិទសម្លេង', 'Muted')}
-                </span>
               </button>
 
               <button
@@ -3162,10 +3157,28 @@ export default function MarketDashboard() {
                         ? refreshingAsset.fuel
                         : isRefreshing
                 }
-                className="inline-flex items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 text-xs sm:text-sm font-extrabold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                aria-label={
+                  state.activePage === 'forex'
+                    ? t('ទាញអត្រាថ្មី', 'Refresh Rates')
+                    : state.activePage === 'gold'
+                      ? t('ទាញមាសថ្មី', 'Refresh Gold')
+                      : state.activePage === 'fuel'
+                        ? t('ទាញប្រេងថ្មី', 'Refresh Fuel')
+                        : t('ទាញទិន្នន័យថ្មី', 'Refresh All')
+                }
+                title={
+                  state.activePage === 'forex'
+                    ? t('ទាញអត្រាថ្មី', 'Refresh Rates')
+                    : state.activePage === 'gold'
+                      ? t('ទាញមាសថ្មី', 'Refresh Gold')
+                      : state.activePage === 'fuel'
+                        ? t('ទាញប្រេងថ្មី', 'Refresh Fuel')
+                        : t('ទាញទិន្នន័យថ្មី', 'Refresh All')
+                }
+                className="inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-60 text-slate-950 shadow-sm transition-colors cursor-pointer shrink-0"
               >
                 <RefreshCw
-                  className={`w-4 h-4 ${
+                  className={`w-4 h-4 sm:w-[18px] sm:h-[18px] ${
                     (
                       state.activePage === 'forex'
                         ? refreshingAsset.forex
@@ -3179,15 +3192,6 @@ export default function MarketDashboard() {
                       : ''
                   }`}
                 />
-                <span>
-                  {state.activePage === 'forex'
-                    ? t('ទាញអត្រាថ្មី', 'Refresh Rates')
-                    : state.activePage === 'gold'
-                      ? t('ទាញមាសថ្មី', 'Refresh Gold')
-                      : state.activePage === 'fuel'
-                        ? t('ទាញប្រេងថ្មី', 'Refresh Fuel')
-                        : t('ទាញទិន្នន័យថ្មី', 'Refresh All')}
-                </span>
               </button>
             </div>
           </div>

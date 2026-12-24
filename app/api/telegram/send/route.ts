@@ -7,6 +7,7 @@ import {
   recordTelegramSendResult,
   resolveTelegramCredentials,
 } from '@/lib/telegram-config';
+import {ensureNewsSectionInKhmer} from '@/lib/translate-khmer';
 
 export async function GET() {
   return NextResponse.json(getTelegramPublicStatus());
@@ -107,8 +108,13 @@ export async function POST(req: NextRequest) {
       return {resp, data};
     };
 
+    const [translatedMessage, translatedFallback] = await Promise.all([
+      ensureNewsSectionInKhmer(message, rawParseMode),
+      plainFallback ? ensureNewsSectionInKhmer(plainFallback) : Promise.resolve(''),
+    ]);
+
     let {resp: tgResp, data: tgData} = await sendToTelegram(
-      message,
+      translatedMessage,
       rawParseMode
     );
     let usedFallback = false;
@@ -121,7 +127,7 @@ export async function POST(req: NextRequest) {
     ) {
       usedFallback = true;
       ({resp: tgResp, data: tgData} = await sendToTelegram(
-        plainFallback || message
+        translatedFallback || translatedMessage
       ));
     }
 

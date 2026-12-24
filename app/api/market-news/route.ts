@@ -1,4 +1,5 @@
 import {NextResponse} from 'next/server';
+import {translateHeadlinesToKhmer} from '@/lib/translate-khmer';
 
 export interface EconomicHeadlineItem {
   id: string;
@@ -196,29 +197,6 @@ function classifyHeadlineImpact(
   };
 }
 
-async function translateHeadlineToKhmer(text: string): Promise<string> {
-  try {
-    const url =
-      'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=km&dt=t&q=' +
-      encodeURIComponent(text);
-    const resp = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; CambodiaMarketTracker/1.0)',
-      },
-      cache: 'no-store',
-    });
-    if (resp.ok) {
-      const data = await resp.json();
-      if (Array.isArray(data) && Array.isArray(data[0])) {
-        return data[0].map((part: [string]) => part[0]).join('');
-      }
-    }
-  } catch {
-    // fallback to original text if translation fails
-  }
-  return text;
-}
-
 export async function GET() {
   const results: EconomicHeadlineItem[] = [];
 
@@ -234,10 +212,13 @@ export async function GET() {
         if (!resp.ok) return;
         const xml = await resp.text();
         const rawItems = parseRssXmlItems(xml, 4);
+        const translatedTitles = await translateHeadlinesToKhmer(
+          rawItems.map((item) => item.title)
+        );
 
         for (let i = 0; i < rawItems.length; i++) {
           const item = rawItems[i];
-          const kmTitle = await translateHeadlineToKhmer(item.title);
+          const kmTitle = translatedTitles[i] || item.title;
           const {impact, impactNoteKm} = classifyHeadlineImpact(
             item.title,
             feed.asset

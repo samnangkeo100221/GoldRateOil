@@ -7,6 +7,7 @@ import {
   getTrendEmoji,
   TelegramNewsEntry,
 } from '@/lib/telegram-report';
+import {translateHeadlinesToKhmer} from '@/lib/translate-khmer';
 import {verifyOwnerRequest} from '@/lib/server-auth';
 import {
   AutoCheckState,
@@ -265,42 +266,22 @@ async function fetchLiveNewsForReport(): Promise<TelegramNewsEntry[]> {
     items.push(...extractRssHeadlines(await glRes.value.text(), 'GLOBAL', 2));
   }
 
-  // Optional Khmer translation capped at 4.5s so external cron triggers never hang
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (apiKey && items.length > 0) {
+  // Always translate live RSS headlines into Khmer (Gemini if key set, MyMemory free API fallback)
+  if (items.length > 0) {
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
-      });
-      const aiResp = await withTimeout(
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `Translate each financial news headline below into concise, natural Khmer (keep numbers/symbols like $3,600, USD, PCE, Fed). Return JSON array of strings in exact same order.\n${JSON.stringify(items.map((x) => x.title))}`,
-          config: {
-            temperature: 0,
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.ARRAY,
-              items: {type: Type.STRING},
-            },
-          },
-        }),
-        4500
+      const translated = await translateHeadlinesToKhmer(
+        items.map((x) => x.title)
       );
-      const translated = JSON.parse(aiResp.text || '[]') as string[];
-      if (Array.isArray(translated) && translated.length === items.length) {
-        items = items.map((item, idx) => ({
-          ...item,
-          title:
-            typeof translated[idx] === 'string' &&
-            translated[idx].trim().length > 4
-              ? translated[idx].trim()
-              : item.title,
-        }));
-      }
+      items = items.map((item, idx) => ({
+        ...item,
+        title:
+          typeof translated[idx] === 'string' &&
+          translated[idx].trim().length > 2
+            ? translated[idx].trim()
+            : item.title,
+      }));
     } catch {
-      // keep live RSS headlines if translation times out
+      // keep live RSS headlines if translation network fails
     }
   }
 
