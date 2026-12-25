@@ -1,6 +1,7 @@
 import {NextRequest, NextResponse} from 'next/server';
-import {GoogleGenAI, Type} from '@google/genai';
 import {OHLCPoint} from '@/lib/indicators';
+import {fetchVerifiedMocFuelPrices} from '@/lib/moc-fuel';
+import {getGeminiQuotaStatus} from '@/lib/gemini-quota';
 import {
   buildTelegramReportV10,
   buildTelegramReportV10Markdown,
@@ -29,7 +30,6 @@ const USER_AGENT =
 
 const FOREX_MIN_CHANGE_KHR = 1;
 const KH_FUEL_MIN_CHANGE_KHR = 1;
-const MOC_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 const EXTREME_PCT_COOLDOWN_MS = 30 * 60 * 1000;
 
 async function fetchWithTimeout(
@@ -411,9 +411,7 @@ async function fetchForexLive(includeGlobal: boolean) {
     }
   }
 
-  if (out.nbcRate === null && out.interRate !== null) {
-    out.nbcRate = Math.round(out.interRate);
-  }
+  // Keep nbcRate null if NBC official page did not return a verified figure (never fabricate from Forex)
   return out;
 }
 
@@ -495,139 +493,23 @@ async function fetchGoldLive(): Promise<{
 }
 
 async function fetchMocFuel(prevState: AutoCheckState) {
-  const store = getTelegramStore();
-  const now = Date.now();
-  if (
-    prevState.mocAnnouncementUrl &&
-    typeof prevState.khEa92 === 'number' &&
-    typeof prevState.khDiesel === 'number' &&
-    now - store.lastMocCheckedAt < MOC_CHECK_INTERVAL_MS
-  ) {
-    return {
-      ea92: prevState.khEa92,
-      ea95: prevState.khEa95 ?? prevState.khEa92 + 550,
-      diesel: prevState.khDiesel,
-      announcementUrl: prevState.mocAnnouncementUrl,
-      asOf: prevState.mocEffectivePeriod || null,
-      source: 'ក្រសួងពាណិជ្ជកម្ម (MOC)',
-    };
-  }
-
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) return null;
-
-  try {
-    const homeResp = await fetchWithTimeout('https://moc.gov.kh/kh', {}, 5500);
-    if (!homeResp.ok) return null;
-    const unesc = (await homeResp.text()).replace(/\\"/g, '"');
-    const m = unesc.match(
-      /\{[^{}]*"name":"([^"]*(?:ថ្លៃលក់រាយប្រេងឥន្ធនៈ|ប្រេងឥន្ធនៈនៅតាមស្ថានីយ)[^"]*)"[^{}]*"link":"(https:\/\/moc\.gov\.kh\/[^"]+)"[^{}]*"published_date":"([^"]*)"[^{}]*\}/i
-    );
-    if (!m) return null;
-    store.lastMocCheckedAt = now;
-
-    const title = m[1];
-    const url = m[2];
-    const pubDate = m[3] || '';
-
-    if (
-      prevState.mocAnnouncementUrl === url &&
-      typeof prevState.khEa92 === 'number' &&
-      typeof prevState.khDiesel === 'number'
-    ) {
-      return {
-        ea92: prevState.khEa92,
-        ea95: prevState.khEa95 ?? prevState.khEa92 + 550,
-        diesel: prevState.khDiesel,
-        announcementUrl: url,
-        asOf: prevState.mocEffectivePeriod || pubDate || null,
-        source: 'ក្រសួងពាណិជ្ជកម្ម (MOC)',
-      };
-    }
-
-    const artResp = await fetchWithTimeout(url, {}, 6000);
-    if (!artResp.ok) return null;
-    const imgM = (await artResp.text())
-      .replace(/\\"/g, '"')
-      .match(/"url":"(https:\/\/s2\.moc\.gov\.kh\/mocspace\/[^"]+\.(?:jpg|jpeg|png|webp))"/i);
-    if (!imgM) return null;
-
-    const imgResp = await fetchWithTimeout(imgM[1], {}, 8000);
-    if (!imgResp.ok) return null;
-    const ct = imgResp.headers.get('content-type') || 'image/jpeg';
-    const mimeType = ct.includes('png')
-      ? 'image/png'
-      : ct.includes('webp')
-        ? 'image/webp'
-        : 'image/jpeg';
-    const b64 = Buffer.from(await imgResp.arrayBuffer()).toString('base64');
-
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
-    });
-    const aiResp = await ai.models.generateContent({
-      model: 'gemini-3.5-flash-lite',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {inlineData: {mimeType, data: b64}},
-            {
-              text: `Read this Cambodia Ministry of Commerce fuel price announcement ("${title}"). Extract final station ceiling prices in KHR/liter as JSON.`,
-            },
-          ],
-        },
-      ],
-      config: {
-        temperature: 0,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            gasolineEa92Khr: {type: Type.INTEGER},
-            dieselKhr: {type: Type.INTEGER},
-            gasolineEa95Khr: {type: Type.INTEGER},
-            effectivePeriod: {type: Type.STRING},
-          },
-          required: ['gasolineEa92Khr', 'dieselKhr', 'effectivePeriod'],
-        },
-      },
-    });
-
-    const parsed = JSON.parse(aiResp.text || '{}') as {
-      gasolineEa92Khr?: number;
-      dieselKhr?: number;
-      gasolineEa95Khr?: number;
-      effectivePeriod?: string;
-    };
-    const g92 = Number(parsed.gasolineEa92Khr);
-    const die = Number(parsed.dieselKhr);
-    const g95Raw = Number(parsed.gasolineEa95Khr);
-    if (
-      Number.isFinite(g92) &&
-      g92 >= 2000 &&
-      g92 <= 12000 &&
-      Number.isFinite(die) &&
-      die >= 2000 &&
-      die <= 12000
-    ) {
-      return {
-        ea92: Math.round(g92),
-        ea95:
-          Number.isFinite(g95Raw) && g95Raw >= g92 && g95Raw <= 13000
-            ? Math.round(g95Raw)
-            : Math.round(g92) + 550,
-        diesel: Math.round(die),
-        announcementUrl: url,
-        asOf: parsed.effectivePeriod?.trim() || pubDate || null,
-        source: 'ក្រសួងពាណិជ្ជកម្ម (MOC)',
-      };
-    }
-  } catch {
-    // ignore
-  }
-  return null;
+  const verified = await fetchVerifiedMocFuelPrices({
+    seedAnnouncementUrl: prevState.mocAnnouncementUrl,
+    seedEffectivePeriod: prevState.mocEffectivePeriod,
+    seedEa92: prevState.khEa92,
+    seedEa95: prevState.khEa95,
+    seedDiesel: prevState.khDiesel,
+  });
+  if (!verified) return null;
+  return {
+    ea92: verified.gasolineEa92,
+    ea95: verified.gasolineEa95,
+    ea95Verified: verified.ea95Verified,
+    diesel: verified.diesel,
+    announcementUrl: verified.announcementUrl,
+    asOf: verified.effectivePeriod,
+    source: verified.source,
+  };
 }
 
 function parseGppKhr(html: string): {price: number | null; asOf: string | null} {
@@ -658,6 +540,7 @@ async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) 
     wti: number | null;
     khEa92: number | null;
     khEa95: number | null;
+    ea95Verified: boolean;
     khDiesel: number | null;
     khSource: string | null;
     khAsOf: string | null;
@@ -668,6 +551,7 @@ async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) 
     wti: null,
     khEa92: null,
     khEa95: null,
+    ea95Verified: false,
     khDiesel: null,
     khSource: null,
     khAsOf: null,
@@ -708,6 +592,7 @@ async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) 
   if (mocRes.status === 'fulfilled' && mocRes.value) {
     out.khEa92 = mocRes.value.ea92;
     out.khEa95 = mocRes.value.ea95;
+    out.ea95Verified = mocRes.value.ea95Verified;
     out.khDiesel = mocRes.value.diesel;
     out.khSource = mocRes.value.source;
     out.khAsOf = mocRes.value.asOf;
@@ -721,7 +606,8 @@ async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) 
       const p = parseGppKhr(await gResp.value.text());
       if (p.price !== null) {
         out.khEa92 = p.price;
-        out.khEa95 = p.price + 550;
+        out.khEa95 = null; // Never fabricate EA95 (+550)
+        out.ea95Verified = false;
         out.khSource = 'GlobalPetrolPrices';
         out.khAsOf = p.asOf;
       }
@@ -1228,6 +1114,31 @@ async function runAutoCheckCore(options: {
         goldOz,
         fuel: oil,
       },
+      verification: {
+        syntheticDataUsed: false,
+        verifiedAt: checkedAt,
+        fields: {
+          acleda: fx.acledaBuy !== null && fx.acledaSell !== null,
+          nbc: fx.nbcRate !== null,
+          interRate: fx.interRate !== null,
+          goldOz: goldOz !== null,
+          brent: oil.brent !== null,
+          wti: oil.wti !== null,
+          khEa92: oil.khEa92 !== null,
+          khEa95: oil.ea95Verified && oil.khEa95 !== null,
+          khDiesel: oil.khDiesel !== null,
+        },
+        sources: {
+          acleda: 'https://www.acledabank.com.kh/kh/eng/ps_cmforeignexchange',
+          nbc: 'https://www.nbc.gov.kh/english/economic_research/exchange_rate.php',
+          interRate: 'open.er-api.com / Yahoo Finance KHR=X',
+          gold: 'gold-api.com XAU / Binance PAXGUSDT / Yahoo Finance GC=F',
+          brentWti: 'Yahoo Finance BZ=F / CL=F',
+          khFuel: oil.khSource || 'UNAVAILABLE',
+          mocAnnouncementUrl: oil.mocAnnouncementUrl,
+        },
+      },
+      geminiQuota: getGeminiQuotaStatus(),
       triggeredCount: formattedMessages.length,
       triggeredTopics,
       ...(dryRun ? {previewTexts: formattedMessages} : {}),

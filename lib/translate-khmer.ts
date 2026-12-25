@@ -1,5 +1,15 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {GoogleGenAI, Type} from '@google/genai';
 import {escapeMdV2} from '@/lib/telegram-report';
+import {
+  canCallGemini,
+  isQuotaExceededError,
+  recordGeminiCall,
+  recordGeminiQuotaError,
+} from '@/lib/gemini-quota';
+
+const TRANSLATE_CACHE_FILE = path.join('/tmp', 'goldrateoil-translate-cache.json');
 
 const globalForTranslation = globalThis as typeof globalThis & {
   __khTranslationCache?: Map<string, string>;
@@ -9,7 +19,20 @@ const MAX_CACHE_ENTRIES = 500;
 
 function getCache(): Map<string, string> {
   if (!globalForTranslation.__khTranslationCache) {
-    globalForTranslation.__khTranslationCache = new Map<string, string>();
+    const map = new Map<string, string>();
+    try {
+      if (fs.existsSync(TRANSLATE_CACHE_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(TRANSLATE_CACHE_FILE, 'utf8')) as Record<string, string>;
+        if (parsed && typeof parsed === 'object') {
+          for (const [k, v] of Object.entries(parsed).slice(-MAX_CACHE_ENTRIES)) {
+            if (typeof v === 'string' && v.trim()) map.set(k, v);
+          }
+        }
+      }
+    } catch {
+      // ignore disk read errors
+    }
+    globalForTranslation.__khTranslationCache = map;
   }
   return globalForTranslation.__khTranslationCache;
 }
@@ -21,6 +44,15 @@ function setCached(key: string, value: string): void {
     if (typeof firstKey === 'string') cache.delete(firstKey);
   }
   cache.set(key, value);
+  try {
+    fs.writeFileSync(
+      TRANSLATE_CACHE_FILE,
+      JSON.stringify(Object.fromEntries(cache.entries())),
+      'utf8'
+    );
+  } catch {
+    // ignore read-only fs
+  }
 }
 
 /**
@@ -147,16 +179,26 @@ async function translateViaGoogleGtx(text: string): Promise<string | null> {
 async function translateBatchViaGemini(
   texts: string[]
 ): Promise<string[] | null> {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey || texts.length === 0) return null;
+  if (texts.length === 0) return null;
+  const quota = canCallGemini('translate');
+  if (!quota.allowed) return null;
+
+  const apiKey = (
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
+    ''
+  ).trim();
+  if (!apiKey) return null;
+
   try {
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
     });
+    recordGeminiCall('translate');
     const aiResp = await withTimeout(
       ai.models.generateContent({
-        model: 'gemini-helium',
+        model: 'gemini-3.5-flash-lite',
         contents: `Translate each financial news headline below into concise, natural Khmer (keep numbers/symbols like $140, USD, NBC, Fed, Brent, XAU). Return a JSON array of strings in the exact same order.\n${JSON.stringify(texts)}`,
         config: {
           temperature: 0,
@@ -177,16 +219,18 @@ async function translateBatchViaGemini(
           : texts[idx]
       );
     }
-  } catch {
-    // fall through to MyMemory
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      recordGeminiQuotaError('translate', err);
+    }
   }
   return null;
 }
 
 /**
- * Translates a single financial headline into natural Khmer using:
- * 1) in-memory cache, 2) Gemini (when GEMINI_API_KEY is configured),
- * 3) MyMemory free API (no key required), 4) Google Translate gtx fallback.
+ * Translates a single financial headline into natural Khmer using zero-quota tiers FIRST:
+ * 1) persistent cache (/tmp), 2) Google GTX free endpoint, 3) MyMemory free API,
+ * 4) quota-guarded gemini-3.5-flash-lite fallback (only if free translators fail).
  */
 export async function translateHeadlineToKhmer(text: string): Promise<string> {
   const clean = text.trim();
@@ -195,10 +239,10 @@ export async function translateHeadlineToKhmer(text: string): Promise<string> {
   const cached = getCache().get(clean);
   if (cached) return cached;
 
-  const gem = await translateBatchViaGemini([clean]);
-  if (gem?.[0] && isAlreadyKhmer(gem[0])) {
-    setCached(clean, gem[0]);
-    return gem[0];
+  const gtx = await translateViaGoogleGtx(clean);
+  if (gtx) {
+    setCached(clean, gtx);
+    return gtx;
   }
 
   const mm = await translateViaMyMemory(clean);
@@ -207,17 +251,18 @@ export async function translateHeadlineToKhmer(text: string): Promise<string> {
     return mm;
   }
 
-  const gtx = await translateViaGoogleGtx(clean);
-  if (gtx) {
-    setCached(clean, gtx);
-    return gtx;
+  const gem = await translateBatchViaGemini([clean]);
+  if (gem?.[0] && isAlreadyKhmer(gem[0])) {
+    setCached(clean, gem[0]);
+    return gem[0];
   }
 
   return clean;
 }
 
 /**
- * Batch-translates an array of headlines into Khmer, preserving order and using cache.
+ * Batch-translates an array of headlines into Khmer using free endpoints FIRST
+ * to preserve Gemini API quota for MoC OCR and user-triggered market analysis.
  */
 export async function translateHeadlinesToKhmer(
   texts: string[]
@@ -242,39 +287,39 @@ export async function translateHeadlinesToKhmer(
 
   if (pendingTexts.length === 0) return output;
 
-  // Tier 1: Gemini batch (when API key is present)
-  const gemResult = await translateBatchViaGemini(pendingTexts);
+  // Tier 1 & 2 (ZERO Gemini quota): Parallel Google GTX -> MyMemory
   const stillPending: Array<{idx: number; text: string}> = [];
+  await Promise.all(
+    pendingTexts.map(async (text, k) => {
+      const origIdx = pendingIndices[k];
+      const gtx = await translateViaGoogleGtx(text);
+      if (gtx) {
+        output[origIdx] = gtx;
+        setCached(text, gtx);
+        return;
+      }
+      const mm = await translateViaMyMemory(text);
+      if (mm) {
+        output[origIdx] = mm;
+        setCached(text, mm);
+        return;
+      }
+      stillPending.push({idx: origIdx, text});
+    })
+  );
 
-  for (let k = 0; k < pendingIndices.length; k++) {
-    const origIdx = pendingIndices[k];
-    const origText = pendingTexts[k];
-    const candidate = gemResult?.[k];
-    if (candidate && isAlreadyKhmer(candidate)) {
-      output[origIdx] = candidate;
-      setCached(origText, candidate);
-    } else {
-      stillPending.push({idx: origIdx, text: origText});
-    }
-  }
-
-  // Tier 2 & 3: Parallel MyMemory -> Google GTX fallback (zero API key required)
+  // Tier 3 (Quota-guarded fallback): gemini-3.5-flash-lite ONLY for headlines free APIs missed
   if (stillPending.length > 0) {
-    await Promise.all(
-      stillPending.map(async ({idx, text}) => {
-        const mm = await translateViaMyMemory(text);
-        if (mm) {
-          output[idx] = mm;
-          setCached(text, mm);
-          return;
-        }
-        const gtx = await translateViaGoogleGtx(text);
-        if (gtx) {
-          output[idx] = gtx;
-          setCached(text, gtx);
-        }
-      })
+    const gemResult = await translateBatchViaGemini(
+      stillPending.map((item) => item.text)
     );
+    for (let k = 0; k < stillPending.length; k++) {
+      const candidate = gemResult?.[k];
+      if (candidate && isAlreadyKhmer(candidate)) {
+        output[stillPending[k].idx] = candidate;
+        setCached(stillPending[k].text, candidate);
+      }
+    }
   }
 
   return output;

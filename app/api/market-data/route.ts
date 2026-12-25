@@ -1,18 +1,7 @@
 import {NextRequest, NextResponse} from 'next/server';
-import {GoogleGenAI, Type} from '@google/genai';
 import {getTelegramPublicStatus} from '@/lib/telegram-config';
-
-interface MocFuelCacheEntry {
-  announcementUrl: string;
-  effectivePeriod: string | null;
-  gasolineEa92: number;
-  gasolineEa95: number;
-  diesel: number;
-  fetchedAt: number;
-}
-
-let mocFuelCache: MocFuelCacheEntry | null = null;
-let mocLastCheckedAt = 0;
+import {fetchVerifiedMocFuelPrices} from '@/lib/moc-fuel';
+import {getGeminiQuotaStatus} from '@/lib/gemini-quota';
 
 export interface OHLCPoint {
   open: number;
@@ -191,151 +180,6 @@ function parseAcledaHtml(html: string): {
     }
   }
   return {buy: null, sell: null, asOf: null};
-}
-
-/**
- * Fetches Cambodia's official 10-day retail fuel price announcement directly from
- * the Ministry of Commerce (moc.gov.kh), which updates on the 1st, 11th, and 21st
- * of every month (unlike GlobalPetrolPrices which lags up to 7 days).
- * Parsed results are cached per announcement URL so Gemini vision runs only once per cycle.
- */
-async function fetchCambodiaMocFuelPrices(): Promise<MocFuelCacheEntry | null> {
-  const now = Date.now();
-  // Re-check moc.gov.kh homepage at most once every 15 minutes when we already have a cached price
-  if (mocFuelCache && now - mocLastCheckedAt < 15 * 60 * 1000) {
-    return mocFuelCache;
-  }
-
-  try {
-    const homeResp = await fetchWithTimeout('https://moc.gov.kh/', {}, 5500);
-    if (!homeResp.ok) return mocFuelCache;
-    const homeHtml = await homeResp.text();
-    const unesc = homeHtml.replace(/\\"/g, '"');
-
-    // Locate latest retail fuel price announcement in publicAnnouncementList
-    const announceRegex =
-      /\{[^{}]*"name":"([^"]*(?:ថ្លៃលក់រាយប្រេងឥន្ធនៈ|ប្រេងឥន្ធនៈនៅតាមស្ថានីយ)[^"]*)"[^{}]*"link":"(https:\/\/moc\.gov\.kh\/[^"]+)"[^{}]*"published_date":"([^"]*)"[^{}]*\}/i;
-    const m = unesc.match(announceRegex);
-    if (!m) return mocFuelCache;
-
-    const announcementTitle = m[1];
-    const announcementUrl = m[2];
-    const publishedDate = m[3] || null;
-    mocLastCheckedAt = now;
-
-    // Cache hit: same official 10-day announcement already parsed
-    if (mocFuelCache && mocFuelCache.announcementUrl === announcementUrl) {
-      return mocFuelCache;
-    }
-
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) return mocFuelCache;
-
-    // Fetch announcement page to get the official MOC notice image URL
-    const artResp = await fetchWithTimeout(announcementUrl, {}, 6000);
-    if (!artResp.ok) return mocFuelCache;
-    const artHtml = await artResp.text();
-    const artUnesc = artHtml.replace(/\\"/g, '"');
-    const imgMatch = artUnesc.match(
-      /"url":"(https:\/\/s2\.moc\.gov\.kh\/mocspace\/[^"]+\.(?:jpg|jpeg|png|webp))"/i
-    );
-    if (!imgMatch) return mocFuelCache;
-
-    const imgUrl = imgMatch[1];
-    const imgResp = await fetchWithTimeout(imgUrl, {}, 8000);
-    if (!imgResp.ok) return mocFuelCache;
-    const contentType = imgResp.headers.get('content-type') || 'image/jpeg';
-    const mimeType = contentType.includes('png')
-      ? 'image/png'
-      : contentType.includes('webp')
-        ? 'image/webp'
-        : 'image/jpeg';
-    const imgBase64 = Buffer.from(await imgResp.arrayBuffer()).toString(
-      'base64'
-    );
-
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
-    });
-
-    const aiResp = await ai.models.generateContent({
-      model: 'gemini-3.5-flash-lite',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              inlineData: {
-                mimeType,
-                data: imgBase64,
-              },
-            },
-            {
-              text: `Read this official Cambodia Ministry of Commerce (ក្រសួងពាណិជ្ជកម្ម) retail fuel price announcement image ("${announcementTitle}").
-Extract the FINAL official retail station ceiling prices in Cambodian Riel (KHR) per liter (តម្លៃលក់រាយប្រេងឥន្ធនៈនៅតាមស្ថានីយ / ត្រូវលក់):
-1. gasolineEa92Khr: Regular Gasoline EA92 (សាំងធម្មតា EA92) integer price in KHR/liter.
-2. dieselKhr: Diesel (ប្រេងម៉ាស៊ូត / DO) integer price in KHR/liter.
-3. gasolineEa95Khr: Super Gasoline EA95 (សាំងស៊ុបពែរ) integer price in KHR/liter if explicitly shown, otherwise 0.
-4. effectivePeriod: Short effective period string (e.g. "11–21 Dec 2026").
-Return strict JSON only.`,
-            },
-          ],
-        },
-      ],
-      config: {
-        temperature: 0,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            gasolineEa92Khr: {type: Type.INTEGER},
-            dieselKhr: {type: Type.INTEGER},
-            gasolineEa95Khr: {type: Type.INTEGER},
-            effectivePeriod: {type: Type.STRING},
-          },
-          required: ['gasolineEa92Khr', 'dieselKhr', 'effectivePeriod'],
-        },
-      },
-    });
-
-    const parsed = JSON.parse(aiResp.text || '{}') as {
-      gasolineEa92Khr?: number;
-      dieselKhr?: number;
-      gasolineEa95Khr?: number;
-      effectivePeriod?: string;
-    };
-
-    const g92 = Number(parsed.gasolineEa92Khr);
-    const die = Number(parsed.dieselKhr);
-    const g95Raw = Number(parsed.gasolineEa95Khr);
-
-    if (
-      Number.isFinite(g92) &&
-      g92 >= 2000 &&
-      g92 <= 12000 &&
-      Number.isFinite(die) &&
-      die >= 2000 &&
-      die <= 12000
-    ) {
-      const g95 =
-        Number.isFinite(g95Raw) && g95Raw >= g92 && g95Raw <= 13000
-          ? Math.round(g95Raw)
-          : Math.round(g92) + 550;
-      mocFuelCache = {
-        announcementUrl,
-        effectivePeriod: parsed.effectivePeriod?.trim() || publishedDate,
-        gasolineEa92: Math.round(g92),
-        gasolineEa95: g95,
-        diesel: Math.round(die),
-        fetchedAt: now,
-      };
-      return mocFuelCache;
-    }
-  } catch {
-    // Fall back to cache or GlobalPetrolPrices
-  }
-  return mocFuelCache;
 }
 
 export async function GET(req: NextRequest) {
@@ -542,10 +386,7 @@ export async function GET(req: NextRequest) {
         }
       }
     } catch {
-      // fallback below
-    }
-    if (nbcRate === null && interRate !== null) {
-      nbcRate = Math.round(interRate);
+      // Leave nbcRate null when NBC official page is unavailable — never fabricate from Forex
     }
 
     diagnostics.forex = {
@@ -699,6 +540,8 @@ export async function GET(req: NextRequest) {
   let khDiesel: number | null = null;
   let khFuelAsOf: string | null = null;
   let khFuelSource: string | null = null;
+  let mocAnnouncementUrl: string | null = null;
+  let ea95Verified = false;
 
   if (wantFuel) {
     const t0Oil = Date.now();
@@ -757,7 +600,7 @@ export async function GET(req: NextRequest) {
           fetchWithTimeout(
             'https://query1.finance.yahoo.com/v8/finance/chart/CL=F?interval=1d&range=5d'
           ),
-          fetchCambodiaMocFuelPrices(),
+          fetchVerifiedMocFuelPrices(),
           fetchWithTimeout(
             'https://www.globalpetrolprices.com/Cambodia/gasoline_prices/',
             {},
@@ -796,12 +639,14 @@ export async function GET(req: NextRequest) {
         const moc = mocFuelResult.value;
         khGasoline = moc.gasolineEa92;
         khGasolineSuper = moc.gasolineEa95;
+        ea95Verified = moc.ea95Verified;
         khDiesel = moc.diesel;
         khFuelAsOf = moc.effectivePeriod;
         khFuelSource = 'ក្រសួងពាណិជ្ជកម្ម (MOC)';
+        mocAnnouncementUrl = moc.announcementUrl;
       }
 
-      // Fallback 2: GlobalPetrolPrices if MOC was unavailable
+      // Fallback 2: GlobalPetrolPrices if MOC was unavailable (never synthesize EA95 +550)
       if (
         khGasoline === null &&
         khGasResp.status === 'fulfilled' &&
@@ -811,7 +656,8 @@ export async function GET(req: NextRequest) {
         const parsedGas = parseGlobalPetrolPricesKhr(gasHtml);
         if (parsedGas.priceKhr !== null) {
           khGasoline = parsedGas.priceKhr;
-          khGasolineSuper = khGasoline + 550;
+          khGasolineSuper = null;
+          ea95Verified = false;
           khFuelSource = 'GlobalPetrolPrices';
         }
         if (!khFuelAsOf && parsedGas.updatedDate) {
@@ -908,11 +754,43 @@ export async function GET(req: NextRequest) {
       fuelLabels,
       khGasoline,
       khGasolineSuper,
+      ea95Verified,
       khDiesel,
       khFuelAsOf,
       khFuelSource,
+      mocAnnouncementUrl,
     });
   }
+
+  payload.verification = {
+    syntheticDataUsed: false,
+    realTimeWhenOpen: true,
+    verifiedAt: new Date().toISOString(),
+    sources: {
+      ...(wantForex
+        ? {
+            acleda: acledaBuy !== null && acledaSell !== null ? 'https://www.acledabank.com.kh/kh/eng/ps_cmforeignexchange' : null,
+            nbc: nbcRate !== null ? 'https://www.nbc.gov.kh/english/economic_research/exchange_rate.php' : null,
+            interRate: interRate !== null ? 'open.er-api.com / Yahoo Finance KHR=X' : null,
+          }
+        : {}),
+      ...(wantGold
+        ? {
+            gold: goldOz !== null ? goldSourceUsed : null,
+          }
+        : {}),
+      ...(wantFuel
+        ? {
+            brent: brentOil !== null ? 'Yahoo Finance BZ=F' : null,
+            wti: wtiOil !== null ? 'Yahoo Finance CL=F' : null,
+            khFuel: khFuelSource,
+            mocAnnouncementUrl,
+            ea95Verified,
+          }
+        : {}),
+    },
+    geminiQuota: getGeminiQuotaStatus(),
+  };
 
   return NextResponse.json(payload);
 }

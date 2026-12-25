@@ -1,5 +1,12 @@
 import {NextRequest, NextResponse} from 'next/server';
 import {GoogleGenAI} from '@google/genai';
+import {
+  canCallGemini,
+  getGeminiQuotaStatus,
+  isQuotaExceededError,
+  recordGeminiCall,
+  recordGeminiQuotaError,
+} from '@/lib/gemini-quota';
 
 export interface GroundedSource {
   url: string;
@@ -35,8 +42,9 @@ export interface MacroNewsResponse {
   error?: string;
 }
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_TTL_MS = 20 * 60 * 1000;
 const feedCache = new Map<string, MacroFeedCache>();
+const inFlightRequests = new Map<string, Promise<MacroNewsResponse>>();
 
 const RSS_SOURCES: Array<{
   region: 'CAMBODIA' | 'GLOBAL';
@@ -233,16 +241,36 @@ export async function GET(req: NextRequest) {
   const cacheKey = `${region}::${rawQuery.toLowerCase()}`;
   const cached = feedCache.get(cacheKey);
   if (!forceRefresh && cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-    return NextResponse.json(cached.payload);
+    return NextResponse.json({
+      ...cached.payload,
+      cached: true,
+      geminiQuota: getGeminiQuotaStatus(),
+    });
   }
 
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const existingFlight = inFlightRequests.get(cacheKey);
+  if (existingFlight) {
+    const sharedPayload = await existingFlight;
+    return NextResponse.json({
+      ...sharedPayload,
+      cached: true,
+      geminiQuota: getGeminiQuotaStatus(),
+    });
+  }
+
+  const task = (async (): Promise<MacroNewsResponse> => {
+  const apiKey = (
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
+    ''
+  ).trim();
+  const quota = canCallGemini('macro_news');
   let grounded = false;
   let summaryText = '';
   let sources: GroundedSource[] = [];
   let tickerItems: MacroTickerItem[] = [];
 
-  if (apiKey) {
+  if (apiKey && quota.allowed) {
     try {
       const ai = new GoogleGenAI({
         apiKey,
@@ -257,8 +285,9 @@ export async function GET(req: NextRequest) {
             ? `Search the web for the latest verified global macroeconomic and financial market news (Federal Reserve rates, US CPI/NFP, USD/DXY, Gold XAU/USD, Brent/WTI crude oil, OPEC+). Provide 1 short summary paragraph in Khmer followed by 5 crisp headline bullets starting with "- [GLOBAL] ".`
             : `Search the web for today's latest verified macroeconomic and financial news covering both Cambodia (NBC, USD/KHR, Ministry of Commerce fuel prices, economy) and global markets (Fed, US CPI, DXY, Gold XAU/USD, Brent/WTI oil, OPEC+). Provide 1 short summary paragraph in Khmer, then 3 crisp Cambodia headline bullets starting with "- [KH] " and 4 crisp global headline bullets starting with "- [GLOBAL] ".`;
 
+      recordGeminiCall('macro_news');
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: 'gemini-3.5-flash-lite',
         input: prompt,
         tools: [{type: 'google_search'}],
         store: false,
@@ -316,8 +345,11 @@ export async function GET(req: NextRequest) {
         }
         summaryText = summaryLines.join('\n').trim();
       }
-    } catch {
-      // Fall back gracefully to RSS headlines below
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        recordGeminiQuotaError('macro_news', err);
+      }
+      // Fall back gracefully to verified live RSS headlines below
     }
   }
 
@@ -359,5 +391,19 @@ export async function GET(req: NextRequest) {
     payload,
   });
 
-  return NextResponse.json(payload);
+  return payload;
+  })();
+
+  inFlightRequests.set(cacheKey, task);
+  try {
+    const result = await task;
+    return NextResponse.json({
+      ...result,
+      cached: false,
+      syntheticDataUsed: false,
+      geminiQuota: getGeminiQuotaStatus(),
+    });
+  } finally {
+    inFlightRequests.delete(cacheKey);
+  }
 }

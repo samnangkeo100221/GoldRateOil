@@ -1,5 +1,12 @@
 import {NextResponse} from 'next/server';
 import {translateHeadlinesToKhmer} from '@/lib/translate-khmer';
+import {getGeminiQuotaStatus} from '@/lib/gemini-quota';
+
+const MARKET_NEWS_CACHE_TTL_MS = 10 * 60 * 1000;
+const globalForMarketNews = globalThis as typeof globalThis & {
+  __marketNewsCache?: {ts: number; items: EconomicHeadlineItem[]; updatedAt: string};
+  __marketNewsInFlight?: Promise<EconomicHeadlineItem[]> | null;
+};
 
 export interface EconomicHeadlineItem {
   id: string;
@@ -197,7 +204,7 @@ function classifyHeadlineImpact(
   };
 }
 
-export async function GET() {
+async function fetchAllMarketNews(): Promise<EconomicHeadlineItem[]> {
   const results: EconomicHeadlineItem[] = [];
 
   await Promise.all(
@@ -243,9 +250,49 @@ export async function GET() {
     })
   );
 
+  return results;
+}
+
+export async function GET() {
+  const now = Date.now();
+  const cached = globalForMarketNews.__marketNewsCache;
+  if (cached && cached.items.length > 0 && now - cached.ts < MARKET_NEWS_CACHE_TTL_MS) {
+    return NextResponse.json({
+      ok: true,
+      cached: true,
+      updatedAt: cached.updatedAt,
+      count: cached.items.length,
+      sources: RSS_FEEDS.map((f) => f.url),
+      syntheticDataUsed: false,
+      geminiQuota: getGeminiQuotaStatus(),
+      items: cached.items,
+    });
+  }
+
+  if (!globalForMarketNews.__marketNewsInFlight) {
+    globalForMarketNews.__marketNewsInFlight = fetchAllMarketNews().finally(() => {
+      globalForMarketNews.__marketNewsInFlight = null;
+    });
+  }
+
+  const results = await globalForMarketNews.__marketNewsInFlight;
+  const updatedAt = new Date().toISOString();
+  if (results.length > 0) {
+    globalForMarketNews.__marketNewsCache = {
+      ts: Date.now(),
+      items: results,
+      updatedAt,
+    };
+  }
+
   return NextResponse.json({
     ok: true,
-    updatedAt: new Date().toISOString(),
+    cached: false,
+    updatedAt,
+    count: results.length,
+    sources: RSS_FEEDS.map((f) => f.url),
+    syntheticDataUsed: false,
+    geminiQuota: getGeminiQuotaStatus(),
     items: results,
   });
 }
