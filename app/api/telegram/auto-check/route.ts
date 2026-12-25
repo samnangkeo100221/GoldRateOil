@@ -10,7 +10,6 @@ import {
 } from '@/lib/telegram-report';
 import {translateHeadlinesToKhmer} from '@/lib/translate-khmer';
 import {verifyOwnerRequest} from '@/lib/server-auth';
-import {fetchPublicGoldChannels} from '@/lib/telegram-channels';
 import {
   AutoCheckState,
   CHAT_ID_PATTERN,
@@ -568,7 +567,7 @@ async function fetchMocFuel(prevState: AutoCheckState) {
       httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
     });
     const aiResp = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-3.5-flash-lite',
       contents: [
         {
           role: 'user',
@@ -1100,26 +1099,7 @@ async function runAutoCheckCore(options: {
     markdown: string;
   }> = [];
   if (messages.length > 0) {
-    const [newsItems, goldChannelItems] = await Promise.all([
-      fetchLiveNewsForReport(),
-      withTimeout(fetchPublicGoldChannels(false), 6000).catch(() => []),
-    ]);
-
-    const liveGoldShopQuotes = goldChannelItems
-      .filter((c) => Boolean(c.parsedSummary))
-      .map((c) => ({
-        shopName: c.shopName,
-        summary: c.parsedSummary as string,
-        url: c.postUrl ?? c.channelUrl,
-      }));
-    const goldShopQuotes =
-      liveGoldShopQuotes.length > 0
-        ? liveGoldShopQuotes
-        : prev.goldShopQuotes ?? [];
-    if (liveGoldShopQuotes.length > 0) {
-      next.goldShopQuotes = liveGoldShopQuotes;
-    }
-
+    const newsItems = await fetchLiveNewsForReport();
     const isSummaryOnly =
       messages.length === 1 && messages[0].topic === 'summary';
 
@@ -1180,7 +1160,6 @@ async function runAutoCheckCore(options: {
       goldSeries: goldData.goldSeries,
       goldOhlc: goldData.goldOhlc,
       newsItems,
-      goldShopQuotes,
       updatedAssets: isSummaryOnly ? undefined : updatedAssets,
       triggerNote: combinedNotes.length > 0 ? combinedNotes.join(' | ') : undefined,
       urgency: combinedUrgency,

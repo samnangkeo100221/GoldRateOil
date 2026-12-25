@@ -40,7 +40,6 @@ export interface AutoCheckState {
   mocAnnouncementUrl?: string;
   mocEffectivePeriod?: string;
   acledaAsOf?: string;
-  goldShopQuotes?: Array<{shopName: string; summary: string; url?: string}>;
   updatedAt?: string;
 }
 

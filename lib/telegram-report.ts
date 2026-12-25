@@ -37,7 +37,6 @@ export interface TelegramReportInput {
   goldSeries?: number[];
   goldOhlc?: OHLCPoint[];
   newsItems?: TelegramNewsEntry[];
-  goldShopQuotes?: Array<{shopName: string; summary: string; url?: string}>;
   /**
    * Assets that updated on this alert cycle.
    * - If 1 or 2 assets are listed, they render first in full detailed card(s)
@@ -501,20 +500,11 @@ export function buildTelegramReportV10(input: TelegramReportInput): string {
         `┏━━ 🥇 តម្លៃមាស & ICT XAU/USD${updatedTag}`,
         `┃ 💰 អន្តរជាតិ : ${input.goldOz !== null ? `$${fmtMoney(input.goldOz, 2)} / oz` : '--'}${m.goldTrendBadge ? `  ${m.goldTrendBadge}` : ''}`,
         `┃ 🏆 តម្លៃខ្មែរ : ${m.taelPrice !== null ? `$${fmtMoney(m.taelPrice, 2)} / តម្លឹង` : '--'} | ${m.chiPrice !== null ? `$${fmtMoney(m.chiPrice, 2)} / ជី` : '--'}`,
-      ];
-      if (Array.isArray(input.goldShopQuotes) && input.goldShopQuotes.length > 0) {
-        for (const q of input.goldShopQuotes.slice(0, 2)) {
-          if (q.summary && q.summary.trim()) {
-            goldLines.push(`┃ 🏪 ${q.shopName} : ${q.summary.trim()}`);
-          }
-        }
-      }
-      goldLines.push(
         `┃ 🔮 ព្យាករណ៍ : ${m.goldStats.forecastLabel} (${m.goldStats.forecastConf}%)`,
         `┃ 📶 RSI : ${buildRsiBar(m.goldStats.rsi)}`,
         `┃ 🧠 ICT : ${m.goldStats.ictLine}`,
-        `┗━━ 👉 ផែនការ : ${m.goldPlanLabel}${m.goldStats.next !== null ? ` (ប៉ាន់ស្មាន: $${m.goldStats.next.toFixed(2)})` : ''}`
-      );
+        `┗━━ 👉 ផែនការ : ${m.goldPlanLabel}${m.goldStats.next !== null ? ` (ប៉ាន់ស្មាន: $${m.goldStats.next.toFixed(2)})` : ''}`,
+      ];
       return goldLines;
     }
     return [
@@ -665,20 +655,11 @@ export function buildTelegramReportV10Markdown(input: TelegramReportInput): stri
         `┏━━ 🥇 ${mdBold('តម្លៃមាស & ICT XAU/USD')}${updatedTag}`,
         `┃ 💰 អន្តរជាតិ : ${input.goldOz !== null ? mdCode(`$${fmtMoney(input.goldOz, 2)} / oz`) : mdCode('--')}${m.goldTrendBadge ? `  ${escapeMdV2(m.goldTrendBadge)}` : ''}`,
         `┃ 🏆 តម្លៃខ្មែរ : ${m.taelPrice !== null ? mdCode(`$${fmtMoney(m.taelPrice, 2)} / តម្លឹង`) : mdCode('--')} \\| ${m.chiPrice !== null ? mdCode(`$${fmtMoney(m.chiPrice, 2)} / ជី`) : mdCode('--')}`,
-      ];
-      if (Array.isArray(input.goldShopQuotes) && input.goldShopQuotes.length > 0) {
-        for (const q of input.goldShopQuotes.slice(0, 2)) {
-          if (q.summary && q.summary.trim()) {
-            goldLines.push(`┃ 🏪 ${mdBold(q.shopName)} : ${escapeMdV2(q.summary.trim())}`);
-          }
-        }
-      }
-      goldLines.push(
         `┃ 🔮 ព្យាករណ៍ : ${mdBold(m.goldStats.forecastLabel)} \\(${escapeMdV2(`${m.goldStats.forecastConf}%`)}\\)`,
         `┃ 📶 RSI : ${mdCode(buildRsiBar(m.goldStats.rsi))}`,
         `┃ 🧠 ICT : ${escapeMdV2(m.goldStats.ictLine)}`,
-        `┗━━ 👉 ផែនការ : ${mdBold(m.goldPlanLabel)}${goldNext}`
-      );
+        `┗━━ 👉 ផែនការ : ${mdBold(m.goldPlanLabel)}${goldNext}`,
+      ];
       return goldLines;
     }
     return [

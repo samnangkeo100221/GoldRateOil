@@ -260,7 +260,7 @@ async function fetchCambodiaMocFuelPrices(): Promise<MocFuelCacheEntry | null> {
     });
 
     const aiResp = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-3.5-flash-lite',
       contents: [
         {
           role: 'user',

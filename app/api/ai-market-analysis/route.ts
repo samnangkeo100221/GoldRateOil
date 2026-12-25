@@ -246,7 +246,7 @@ ${
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: 'gemini-3.5-flash-lite',
           contents: prompt,
           config: {
             systemInstruction:
