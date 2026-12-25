@@ -226,7 +226,7 @@ export const DEFAULT_MARKET_STATE: MarketState = {
   forexLastDelta: null,
   goldLastDelta: null,
   fuelLastDelta: null,
-  forexMinChangeKhr: 1,
+  forexMinChangeKhr: 5,
   goldMinChangeUsd: 50,
   oilMinChangeUsd: 1,
   fuelMinChangeKhr: 1,

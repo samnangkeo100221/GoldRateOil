@@ -67,6 +67,9 @@ export async function POST(req: NextRequest) {
       serverAutoEnabled?: boolean;
       clearRuntimeToken?: boolean;
       testTokenOnly?: boolean;
+      acledaStepKhr?: number;
+      forexStepKhr?: number;
+      khFuelStepKhr?: number;
       goldStepUsd?: number;
       goldExtremeStepUsd?: number;
       oilStepUsd?: number;
@@ -164,6 +167,12 @@ export async function POST(req: NextRequest) {
           ? body.serverAutoEnabled
           : undefined,
       clearRuntimeToken: Boolean(body.clearRuntimeToken),
+      acledaStepKhr:
+        typeof body.acledaStepKhr === 'number' ? body.acledaStepKhr : undefined,
+      forexStepKhr:
+        typeof body.forexStepKhr === 'number' ? body.forexStepKhr : undefined,
+      khFuelStepKhr:
+        typeof body.khFuelStepKhr === 'number' ? body.khFuelStepKhr : undefined,
       goldStepUsd:
         typeof body.goldStepUsd === 'number' ? body.goldStepUsd : undefined,
       goldExtremeStepUsd:

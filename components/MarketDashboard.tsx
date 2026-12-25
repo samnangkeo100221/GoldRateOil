@@ -41,6 +41,7 @@ import {
 } from '@/components/AccessControlPanel';
 import AdminAuthGuard from '@/components/AdminAuthGuard';
 import FirestoreHistoryPanel from '@/components/FirestoreHistoryPanel';
+import AssetPriceHistoryPanel from '@/components/AssetPriceHistoryPanel';
 import {
   PWAInstallButton,
   OfflineIndicator,
@@ -1309,12 +1310,13 @@ export default function MarketDashboard() {
 
               const isInitial =
                 prev.interRate === null && prev.acledaSell === null;
+              const interMin = Math.max(1, minKhr);
               const interMet =
-                interDelta !== null && Math.abs(interDelta) > minKhr;
+                interDelta !== null && Math.abs(interDelta) >= interMin;
               const sellMet =
-                sellDelta !== null && Math.abs(sellDelta) > minKhr;
+                sellDelta !== null && Math.abs(sellDelta) >= 1;
               const buyMet =
-                buyDelta !== null && Math.abs(buyDelta) > minKhr;
+                buyDelta !== null && Math.abs(buyDelta) >= 1;
               const metThreshold = interMet || sellMet || buyMet;
 
               if (isInitial || forceUpdate || metThreshold) {
@@ -5308,6 +5310,12 @@ export default function MarketDashboard() {
                 })()}
               </div>
             </div>
+
+            {/* Auto-recorded Asset Price History Table (Forex / Gold / Fuel EA92·EA95·Diesel) */}
+            <AssetPriceHistoryPanel
+              activePage={state.activePage}
+              state={state}
+            />
 
             {/* Dedicated Gemini AI Market Analysis & Multi-Horizon Forecasting Studio */}
             <AiForecastStudio

@@ -110,7 +110,7 @@ function fmtDelta(
 
 function isDiff(curr: number, prev: number | undefined, minDelta: number): boolean {
   if (typeof prev !== 'number' || !Number.isFinite(prev)) return false;
-  return Number(Math.abs(curr - prev).toFixed(4)) > minDelta;
+  return Number(Math.abs(curr - prev).toFixed(4)) >= minDelta;
 }
 
 interface YahooChartJson {
@@ -895,28 +895,30 @@ async function runAutoCheckCore(options: {
 
     messages.push({topic: 'summary', urgency: 'NORMAL'});
   } else {
-    // 1. FOREX: strictly > 1 KHR (seed missing baselines silently without false alerts)
+    // 1. FOREX: ACLEDA/NBC >= acledaStepKhr (default 1៛), International Forex >= forexStepKhr (default 5៛)
+    const acledaStep = store.acledaStepKhr || FOREX_MIN_CHANGE_KHR;
+    const forexStep = store.forexStepKhr || 5;
     const fxChangedLabels: string[] = [];
     if (fx.acledaBuy !== null) {
       if (typeof prev.acledaBuy !== 'number') {
         next.acledaBuy = fx.acledaBuy;
-      } else if (isDiff(fx.acledaBuy, prev.acledaBuy, FOREX_MIN_CHANGE_KHR)) {
-        fxChangedLabels.push('ACLEDA ទិញ');
+      } else if (isDiff(fx.acledaBuy, prev.acledaBuy, acledaStep)) {
+        fxChangedLabels.push(`ACLEDA ទិញ (≥${acledaStep}៛)`);
         next.acledaBuy = fx.acledaBuy;
       }
     }
     if (fx.acledaSell !== null) {
       if (typeof prev.acledaSell !== 'number') {
         next.acledaSell = fx.acledaSell;
-      } else if (isDiff(fx.acledaSell, prev.acledaSell, FOREX_MIN_CHANGE_KHR)) {
-        fxChangedLabels.push('ACLEDA លក់');
+      } else if (isDiff(fx.acledaSell, prev.acledaSell, acledaStep)) {
+        fxChangedLabels.push(`ACLEDA លក់ (≥${acledaStep}៛)`);
         next.acledaSell = fx.acledaSell;
       }
     }
     if (fx.nbcRate !== null) {
       if (typeof prev.nbcRate !== 'number') {
         next.nbcRate = fx.nbcRate;
-      } else if (isDiff(fx.nbcRate, prev.nbcRate, FOREX_MIN_CHANGE_KHR)) {
+      } else if (isDiff(fx.nbcRate, prev.nbcRate, acledaStep)) {
         fxChangedLabels.push(`NBC (${fmtDelta(prev.nbcRate, fx.nbcRate, 0, '៛')})`);
         next.nbcRate = fx.nbcRate;
       }
@@ -924,8 +926,8 @@ async function runAutoCheckCore(options: {
     if (fx.interRate !== null) {
       if (typeof prev.interRate !== 'number') {
         next.interRate = fx.interRate;
-      } else if (isDiff(fx.interRate, prev.interRate, FOREX_MIN_CHANGE_KHR)) {
-        fxChangedLabels.push('Forex អន្តរជាតិ');
+      } else if (isDiff(fx.interRate, prev.interRate, forexStep)) {
+        fxChangedLabels.push(`Forex អន្តរជាតិ (≥${forexStep}៛)`);
         next.interRate = fx.interRate;
       }
     }
@@ -933,7 +935,7 @@ async function runAutoCheckCore(options: {
       messages.push({
         topic: 'forex',
         urgency: 'NORMAL',
-        triggerNote: `អត្រាប្តូរប្រាក់ប្រែប្រួល (> ${FOREX_MIN_CHANGE_KHR}៛): ${fxChangedLabels.join(' · ')}`,
+        triggerNote: `អត្រាប្តូរប្រាក់ប្រែប្រួល: ${fxChangedLabels.join(' · ')}`,
       });
     }
 
@@ -1024,10 +1026,11 @@ async function runAutoCheckCore(options: {
       store.lastExtremeOilAt = nowMs;
     }
 
+    const khFuelStep = store.khFuelStepKhr || KH_FUEL_MIN_CHANGE_KHR;
     if (oil.khEa92 !== null) {
       if (typeof prev.khEa92 !== 'number') {
         next.khEa92 = oil.khEa92;
-      } else if (isDiff(oil.khEa92, prev.khEa92, KH_FUEL_MIN_CHANGE_KHR)) {
+      } else if (isDiff(oil.khEa92, prev.khEa92, khFuelStep)) {
         oilDiffs.push(`សាំង EA92: ${fmtDelta(prev.khEa92, oil.khEa92, 0, '៛')}`);
         next.khEa92 = oil.khEa92;
       }
@@ -1035,7 +1038,7 @@ async function runAutoCheckCore(options: {
     if (oil.khEa95 !== null) {
       if (typeof prev.khEa95 !== 'number') {
         next.khEa95 = oil.khEa95;
-      } else if (isDiff(oil.khEa95, prev.khEa95, KH_FUEL_MIN_CHANGE_KHR)) {
+      } else if (isDiff(oil.khEa95, prev.khEa95, khFuelStep)) {
         oilDiffs.push(`សាំង EA95: ${fmtDelta(prev.khEa95, oil.khEa95, 0, '៛')}`);
         next.khEa95 = oil.khEa95;
       }
@@ -1043,7 +1046,7 @@ async function runAutoCheckCore(options: {
     if (oil.khDiesel !== null) {
       if (typeof prev.khDiesel !== 'number') {
         next.khDiesel = oil.khDiesel;
-      } else if (isDiff(oil.khDiesel, prev.khDiesel, KH_FUEL_MIN_CHANGE_KHR)) {
+      } else if (isDiff(oil.khDiesel, prev.khDiesel, khFuelStep)) {
         oilDiffs.push(`ម៉ាស៊ូត: ${fmtDelta(prev.khDiesel, oil.khDiesel, 0, '៛')}`);
         next.khDiesel = oil.khDiesel;
       }

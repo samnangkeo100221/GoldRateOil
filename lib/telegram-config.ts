@@ -60,6 +60,9 @@ export interface TelegramPublicStatus {
   totalSentCount: number;
   envPersistent: boolean;
   schedulerRunning: boolean;
+  acledaStepKhr: number;
+  forexStepKhr: number;
+  khFuelStepKhr: number;
   goldStepUsd: number;
   goldExtremeStepUsd: number;
   oilStepUsd: number;
@@ -84,6 +87,9 @@ interface TelegramRuntimeStore {
   schedulerTimer: ReturnType<typeof setInterval> | null;
   checkInFlight: boolean;
   schedulerRunner: (() => Promise<void>) | null;
+  acledaStepKhr: number;
+  forexStepKhr: number;
+  khFuelStepKhr: number;
   goldStepUsd: number;
   goldExtremeStepUsd: number;
   oilStepUsd: number;
@@ -116,6 +122,9 @@ export function getTelegramStore(): TelegramRuntimeStore {
       schedulerTimer: null,
       checkInFlight: false,
       schedulerRunner: null,
+      acledaStepKhr: 1,
+      forexStepKhr: 5,
+      khFuelStepKhr: 1,
       goldStepUsd: 50,
       goldExtremeStepUsd: 100,
       oilStepUsd: 1,
@@ -174,6 +183,9 @@ export function getTelegramPublicStatus(): TelegramPublicStatus {
     totalSentCount: store.totalSentCount,
     envPersistent: creds.tokenSource === 'env' && creds.chatIdSource === 'env',
     schedulerRunning: Boolean(store.schedulerTimer && store.serverAutoEnabled),
+    acledaStepKhr: store.acledaStepKhr,
+    forexStepKhr: store.forexStepKhr,
+    khFuelStepKhr: store.khFuelStepKhr,
     goldStepUsd: store.goldStepUsd,
     goldExtremeStepUsd: store.goldExtremeStepUsd,
     oilStepUsd: store.oilStepUsd,
@@ -188,6 +200,9 @@ export function setTelegramRuntimeConfig(params: {
   botUsername?: string | null;
   serverAutoEnabled?: boolean;
   clearRuntimeToken?: boolean;
+  acledaStepKhr?: number;
+  forexStepKhr?: number;
+  khFuelStepKhr?: number;
   goldStepUsd?: number;
   goldExtremeStepUsd?: number;
   oilStepUsd?: number;
@@ -212,6 +227,15 @@ export function setTelegramRuntimeConfig(params: {
     store.botUsername = params.botUsername;
   }
 
+  if (typeof params.acledaStepKhr === 'number' && Number.isFinite(params.acledaStepKhr)) {
+    store.acledaStepKhr = Math.max(1, Math.min(500, params.acledaStepKhr));
+  }
+  if (typeof params.forexStepKhr === 'number' && Number.isFinite(params.forexStepKhr)) {
+    store.forexStepKhr = Math.max(1, Math.min(500, params.forexStepKhr));
+  }
+  if (typeof params.khFuelStepKhr === 'number' && Number.isFinite(params.khFuelStepKhr)) {
+    store.khFuelStepKhr = Math.max(1, Math.min(5000, params.khFuelStepKhr));
+  }
   if (typeof params.goldStepUsd === 'number' && Number.isFinite(params.goldStepUsd)) {
     store.goldStepUsd = Math.max(5, Math.min(500, params.goldStepUsd));
   }
