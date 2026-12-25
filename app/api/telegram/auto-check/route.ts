@@ -10,6 +10,7 @@ import {
 } from '@/lib/telegram-report';
 import {translateHeadlinesToKhmer} from '@/lib/translate-khmer';
 import {verifyOwnerRequest} from '@/lib/server-auth';
+import {fetchPublicGoldChannels} from '@/lib/telegram-channels';
 import {
   AutoCheckState,
   CHAT_ID_PATTERN,
@@ -18,6 +19,7 @@ import {
   recordAutoCheckMeta,
   recordTelegramSendResult,
   resolveTelegramCredentials,
+  savePersistedAutoCheckState,
   startTelegramBackgroundScheduler,
 } from '@/lib/telegram-config';
 
@@ -107,7 +109,7 @@ function fmtDelta(
 }
 
 function isDiff(curr: number, prev: number | undefined, minDelta: number): boolean {
-  if (typeof prev !== 'number' || !Number.isFinite(prev)) return true;
+  if (typeof prev !== 'number' || !Number.isFinite(prev)) return false;
   return Number(Math.abs(curr - prev).toFixed(4)) > minDelta;
 }
 
@@ -324,30 +326,51 @@ async function fetchForexLive(includeGlobal: boolean) {
 
   const [acRes, nbcRes, yfRes, erRes] = await Promise.allSettled(tasks);
 
+  const parseAcledaHtml = (html: string) => {
+    const t1 = html.indexOf('tab-content-1');
+    const scope = t1 !== -1 ? html.slice(t1, t1 + 1600) : html;
+    const m =
+      scope.match(
+        /USD\s*\/\s*KHR<\/td>\s*<td[^>]*>\s*([0-9,]+(?:\.[0-9]+)?)\s*KHR<\/td>\s*<td[^>]*>\s*([0-9,]+(?:\.[0-9]+)?)\s*KHR/i
+      ) ||
+      html.match(
+        /USD\.png[^<]*<\/td>\s*<td[^>]*>\s*([0-9,]+(?:\.[0-9]+)?)[^<]*<\/td>\s*<td[^>]*>\s*([0-9,]+(?:\.[0-9]+)?)/i
+      ) ||
+      scope.match(
+        /USD\.png[^>]*>[\s\S]{0,120}?([34][,\s]?[0-9]{3})[\s\S]{0,200}?([34][,\s]?[0-9]{3})/i
+      );
+    if (m) {
+      const b = Number(m[1].replace(/[,\s]/g, ''));
+      const s = Number(m[2].replace(/[,\s]/g, ''));
+      if (b > 3000 && s >= b && s < 6000) {
+        out.acledaBuy = b;
+        out.acledaSell = s;
+      }
+    }
+    const dm = html.match(/The Exchange Rate as of\s*([^<]+)/i);
+    if (dm) out.acledaAsOf = dm[1].replace(/&nbsp;/g, ' ').trim();
+  };
+
   if (acRes?.status === 'fulfilled' && acRes.value.ok) {
     try {
-      const html = await acRes.value.text();
-      const t1 = html.indexOf('tab-content-1');
-      const scope = t1 !== -1 ? html.slice(t1, t1 + 1200) : html;
-      const m =
-        scope.match(
-          /USD\s*\/\s*KHR<\/td>\s*<td[^>]*>\s*([0-9,]+(?:\.[0-9]+)?)\s*KHR<\/td>\s*<td[^>]*>\s*([0-9,]+(?:\.[0-9]+)?)\s*KHR/i
-        ) ||
-        html.match(
-          /USD\.png[^<]*<\/td>\s*<td>\s*([0-9,]+(?:\.[0-9]+)?)\s*[^<]*<\/td>\s*<td>\s*([0-9,]+(?:\.[0-9]+)?)/i
-        );
-      if (m) {
-        const b = Number(m[1].replace(/,/g, ''));
-        const s = Number(m[2].replace(/,/g, ''));
-        if (b > 3000 && s >= b) {
-          out.acledaBuy = b;
-          out.acledaSell = s;
-        }
-      }
-      const dm = html.match(/The Exchange Rate as of\s*([^<]+)/i);
-      if (dm) out.acledaAsOf = dm[1].replace(/&nbsp;/g, ' ').trim();
+      parseAcledaHtml(await acRes.value.text());
     } catch {
       // ignore
+    }
+  }
+
+  if (out.acledaBuy === null || out.acledaSell === null) {
+    try {
+      const retryResp = await fetchWithTimeout(
+        'https://www.acledabank.com.kh/kh/khm/ps_cmforeignexchange',
+        {},
+        7500
+      );
+      if (retryResp.ok) {
+        parseAcledaHtml(await retryResp.text());
+      }
+    } catch {
+      // fallback to previous cached ACLEDA rate below
     }
   }
 
@@ -872,29 +895,45 @@ async function runAutoCheckCore(options: {
 
     messages.push({topic: 'summary', urgency: 'NORMAL'});
   } else {
-    // 1. FOREX: strictly > 1 KHR
-    const fxDiffs: string[] = [];
-    if (fx.acledaBuy !== null && isDiff(fx.acledaBuy, prev.acledaBuy, FOREX_MIN_CHANGE_KHR)) {
-      fxDiffs.push(`ACLEDA ទិញ: ${fmtDelta(prev.acledaBuy, fx.acledaBuy, 0, '៛')}`);
-      next.acledaBuy = fx.acledaBuy;
+    // 1. FOREX: strictly > 1 KHR (seed missing baselines silently without false alerts)
+    const fxChangedLabels: string[] = [];
+    if (fx.acledaBuy !== null) {
+      if (typeof prev.acledaBuy !== 'number') {
+        next.acledaBuy = fx.acledaBuy;
+      } else if (isDiff(fx.acledaBuy, prev.acledaBuy, FOREX_MIN_CHANGE_KHR)) {
+        fxChangedLabels.push('ACLEDA ទិញ');
+        next.acledaBuy = fx.acledaBuy;
+      }
     }
-    if (fx.acledaSell !== null && isDiff(fx.acledaSell, prev.acledaSell, FOREX_MIN_CHANGE_KHR)) {
-      fxDiffs.push(`ACLEDA លក់: ${fmtDelta(prev.acledaSell, fx.acledaSell, 0, '៛')}`);
-      next.acledaSell = fx.acledaSell;
+    if (fx.acledaSell !== null) {
+      if (typeof prev.acledaSell !== 'number') {
+        next.acledaSell = fx.acledaSell;
+      } else if (isDiff(fx.acledaSell, prev.acledaSell, FOREX_MIN_CHANGE_KHR)) {
+        fxChangedLabels.push('ACLEDA លក់');
+        next.acledaSell = fx.acledaSell;
+      }
     }
-    if (fx.nbcRate !== null && isDiff(fx.nbcRate, prev.nbcRate, FOREX_MIN_CHANGE_KHR)) {
-      fxDiffs.push(`NBC: ${fmtDelta(prev.nbcRate, fx.nbcRate, 0, '៛')}`);
-      next.nbcRate = fx.nbcRate;
+    if (fx.nbcRate !== null) {
+      if (typeof prev.nbcRate !== 'number') {
+        next.nbcRate = fx.nbcRate;
+      } else if (isDiff(fx.nbcRate, prev.nbcRate, FOREX_MIN_CHANGE_KHR)) {
+        fxChangedLabels.push(`NBC (${fmtDelta(prev.nbcRate, fx.nbcRate, 0, '៛')})`);
+        next.nbcRate = fx.nbcRate;
+      }
     }
-    if (fx.interRate !== null && isDiff(fx.interRate, prev.interRate, FOREX_MIN_CHANGE_KHR)) {
-      fxDiffs.push(`Forex អន្តរជាតិ: ${fmtDelta(prev.interRate, fx.interRate, 2, '៛')}`);
-      next.interRate = fx.interRate;
+    if (fx.interRate !== null) {
+      if (typeof prev.interRate !== 'number') {
+        next.interRate = fx.interRate;
+      } else if (isDiff(fx.interRate, prev.interRate, FOREX_MIN_CHANGE_KHR)) {
+        fxChangedLabels.push('Forex អន្តរជាតិ');
+        next.interRate = fx.interRate;
+      }
     }
-    if (fxDiffs.length > 0) {
+    if (fxChangedLabels.length > 0) {
       messages.push({
         topic: 'forex',
         urgency: 'NORMAL',
-        triggerNote: `អត្រាប្តូរប្រាក់ប្រែប្រួល (> ${FOREX_MIN_CHANGE_KHR}៛): ${fxDiffs.join(' | ')}`,
+        triggerNote: `អត្រាប្តូរប្រាក់ប្រែប្រួល (> ${FOREX_MIN_CHANGE_KHR}៛): ${fxChangedLabels.join(' · ')}`,
       });
     }
 
@@ -985,17 +1024,29 @@ async function runAutoCheckCore(options: {
       store.lastExtremeOilAt = nowMs;
     }
 
-    if (oil.khEa92 !== null && isDiff(oil.khEa92, prev.khEa92, KH_FUEL_MIN_CHANGE_KHR)) {
-      oilDiffs.push(`សាំង EA92: ${fmtDelta(prev.khEa92, oil.khEa92, 0, '៛')}`);
-      next.khEa92 = oil.khEa92;
+    if (oil.khEa92 !== null) {
+      if (typeof prev.khEa92 !== 'number') {
+        next.khEa92 = oil.khEa92;
+      } else if (isDiff(oil.khEa92, prev.khEa92, KH_FUEL_MIN_CHANGE_KHR)) {
+        oilDiffs.push(`សាំង EA92: ${fmtDelta(prev.khEa92, oil.khEa92, 0, '៛')}`);
+        next.khEa92 = oil.khEa92;
+      }
     }
-    if (oil.khEa95 !== null && isDiff(oil.khEa95, prev.khEa95, KH_FUEL_MIN_CHANGE_KHR)) {
-      oilDiffs.push(`សាំង EA95: ${fmtDelta(prev.khEa95, oil.khEa95, 0, '៛')}`);
-      next.khEa95 = oil.khEa95;
+    if (oil.khEa95 !== null) {
+      if (typeof prev.khEa95 !== 'number') {
+        next.khEa95 = oil.khEa95;
+      } else if (isDiff(oil.khEa95, prev.khEa95, KH_FUEL_MIN_CHANGE_KHR)) {
+        oilDiffs.push(`សាំង EA95: ${fmtDelta(prev.khEa95, oil.khEa95, 0, '៛')}`);
+        next.khEa95 = oil.khEa95;
+      }
     }
-    if (oil.khDiesel !== null && isDiff(oil.khDiesel, prev.khDiesel, KH_FUEL_MIN_CHANGE_KHR)) {
-      oilDiffs.push(`ម៉ាស៊ូត: ${fmtDelta(prev.khDiesel, oil.khDiesel, 0, '៛')}`);
-      next.khDiesel = oil.khDiesel;
+    if (oil.khDiesel !== null) {
+      if (typeof prev.khDiesel !== 'number') {
+        next.khDiesel = oil.khDiesel;
+      } else if (isDiff(oil.khDiesel, prev.khDiesel, KH_FUEL_MIN_CHANGE_KHR)) {
+        oilDiffs.push(`ម៉ាស៊ូត: ${fmtDelta(prev.khDiesel, oil.khDiesel, 0, '៛')}`);
+        next.khDiesel = oil.khDiesel;
+      }
     }
     if (oil.mocAnnouncementUrl) next.mocAnnouncementUrl = oil.mocAnnouncementUrl;
     if (oil.khAsOf) next.mocEffectivePeriod = oil.khAsOf;
@@ -1046,7 +1097,26 @@ async function runAutoCheckCore(options: {
     markdown: string;
   }> = [];
   if (messages.length > 0) {
-    const newsItems = await fetchLiveNewsForReport();
+    const [newsItems, goldChannelItems] = await Promise.all([
+      fetchLiveNewsForReport(),
+      withTimeout(fetchPublicGoldChannels(false), 6000).catch(() => []),
+    ]);
+
+    const liveGoldShopQuotes = goldChannelItems
+      .filter((c) => Boolean(c.parsedSummary))
+      .map((c) => ({
+        shopName: c.shopName,
+        summary: c.parsedSummary as string,
+        url: c.postUrl ?? c.channelUrl,
+      }));
+    const goldShopQuotes =
+      liveGoldShopQuotes.length > 0
+        ? liveGoldShopQuotes
+        : prev.goldShopQuotes ?? [];
+    if (liveGoldShopQuotes.length > 0) {
+      next.goldShopQuotes = liveGoldShopQuotes;
+    }
+
     const isSummaryOnly =
       messages.length === 1 && messages[0].topic === 'summary';
 
@@ -1085,28 +1155,29 @@ async function runAutoCheckCore(options: {
       .filter((n): n is string => Boolean(n && n.trim()));
 
     const reportInput = {
-      acledaBuy: fx.acledaBuy ?? next.acledaBuy ?? null,
-      acledaSell: fx.acledaSell ?? next.acledaSell ?? null,
+      acledaBuy: fx.acledaBuy ?? next.acledaBuy ?? prev.acledaBuy ?? null,
+      acledaSell: fx.acledaSell ?? next.acledaSell ?? prev.acledaSell ?? null,
       acledaSellDelta,
       marketBuy: null,
       marketSell: null,
-      interRate: fx.interRate ?? next.interRate ?? null,
+      interRate: fx.interRate ?? next.interRate ?? prev.interRate ?? null,
       interDelta,
-      goldOz: goldOz ?? next.goldAnchorOz ?? null,
+      goldOz: goldOz ?? next.goldAnchorOz ?? prev.goldAnchorOz ?? null,
       goldDelta,
       goldChangePct,
-      khGasoline: oil.khEa92 ?? next.khEa92 ?? null,
-      khDiesel: oil.khDiesel ?? next.khDiesel ?? null,
-      brentOil: oil.brent ?? next.brent ?? null,
+      khGasoline: oil.khEa92 ?? next.khEa92 ?? prev.khEa92 ?? null,
+      khDiesel: oil.khDiesel ?? next.khDiesel ?? prev.khDiesel ?? null,
+      brentOil: oil.brent ?? next.brent ?? prev.brent ?? null,
       brentDelta,
       brentChangePct: oil.brentChangePct,
-      wtiOil: oil.wti ?? next.wti ?? null,
+      wtiOil: oil.wti ?? next.wti ?? prev.wti ?? null,
       wtiDelta,
       interSeries: fx.interSeries,
       interOhlc: fx.interOhlc,
       goldSeries: goldData.goldSeries,
       goldOhlc: goldData.goldOhlc,
       newsItems,
+      goldShopQuotes,
       updatedAssets: isSummaryOnly ? undefined : updatedAssets,
       triggerNote: combinedNotes.length > 0 ? combinedNotes.join(' | ') : undefined,
       urgency: combinedUrgency,
@@ -1137,12 +1208,14 @@ async function runAutoCheckCore(options: {
     const okCount = sentResults.filter((s) => s.ok).length;
     if (okCount > 0) {
       store.autoCheckState = next;
+      savePersistedAutoCheckState(next);
       recordTelegramSendResult(true, null, okCount);
     } else {
       recordTelegramSendResult(false, sentResults[0]?.error || 'Telegram send failed', 0);
     }
   } else if (!dryRun && formattedMessages.length === 0) {
     store.autoCheckState = next;
+    savePersistedAutoCheckState(next);
   }
 
   const checkedAt = formatIctNow();

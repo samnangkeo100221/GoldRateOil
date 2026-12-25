@@ -37,6 +37,7 @@ export interface TelegramReportInput {
   goldSeries?: number[];
   goldOhlc?: OHLCPoint[];
   newsItems?: TelegramNewsEntry[];
+  goldShopQuotes?: Array<{shopName: string; summary: string; url?: string}>;
   /**
    * Assets that updated on this alert cycle.
    * - If 1 or 2 assets are listed, they render first in full detailed card(s)
@@ -450,15 +451,15 @@ export function buildTelegramReportV10(input: TelegramReportInput): string {
   const acledaStr =
     input.acledaBuy !== null && input.acledaSell !== null
       ? `ទិញ ${fmtIntComma(input.acledaBuy)} | លក់ ${fmtIntComma(input.acledaSell)} KHR${m.acledaDeltaBadge ? `  ${m.acledaDeltaBadge}` : ''}`
-      : 'មិនទាន់មានទិន្នន័យ';
-  const marketStr =
-    input.marketBuy !== null && input.marketSell !== null
-      ? `ទិញ ${fmtIntComma(input.marketBuy)} | លក់ ${fmtIntComma(input.marketSell)} KHR`
-      : 'មិនទាន់មានទិន្នន័យ';
+      : '--';
+  const hasMarketRate = input.marketBuy !== null && input.marketSell !== null;
+  const marketStr = hasMarketRate
+    ? `ទិញ ${fmtIntComma(input.marketBuy)} | លក់ ${fmtIntComma(input.marketSell)} KHR`
+    : '';
   const interStr =
     input.interRate !== null
       ? `${fmtMoney(input.interRate, 2)} KHR${m.gap !== null ? ` (គម្លាត: ${m.gap >= 0 ? '+' : ''}${m.gap.toFixed(2)}៛)` : ''}${m.interTrendBadge ? `  ${m.interTrendBadge}` : ''}`
-      : 'មិនទាន់មានទិន្នន័យ';
+      : '--';
 
   const khGasStr =
     input.khGasoline !== null ? `${fmtIntComma(input.khGasoline)} ៛/L` : '--';
@@ -479,31 +480,47 @@ export function buildTelegramReportV10(input: TelegramReportInput): string {
 
   const buildDetailedPlainCard = (asset: TelegramAssetKey): string[] => {
     if (asset === 'forex') {
-      return [
+      const fxLines = [
         `┏━━ 💵 អត្រាប្តូរប្រាក់ USD/KHR${updatedTag}`,
         `┃ 🏦 ACLEDA BANK : ${acledaStr}`,
-        `┃ 🏪 ផ្សារក្រៅផ្លូវការ : ${marketStr}`,
+      ];
+      if (hasMarketRate) {
+        fxLines.push(`┃ 🏪 ផ្សារក្រៅផ្លូវការ : ${marketStr}`);
+      }
+      fxLines.push(
         `┃ 🌍 Forex អន្តរជាតិ : ${interStr}`,
         `┃ 🔮 ព្យាករណ៍ : ${m.fxStats.forecastLabel} (${m.fxStats.forecastConf}%)`,
         `┃ 📶 RSI : ${buildRsiBar(m.fxStats.rsi)}`,
         `┃ 🧠 ICT : ${m.fxStats.ictLine}`,
-        `┗━━ 📢 ណែនាំ : ${m.fxAction}`,
-      ];
+        `┗━━ 📢 ណែនាំ : ${m.fxAction}`
+      );
+      return fxLines;
     }
     if (asset === 'gold') {
-      return [
+      const goldLines = [
         `┏━━ 🥇 តម្លៃមាស & ICT XAU/USD${updatedTag}`,
         `┃ 💰 អន្តរជាតិ : ${input.goldOz !== null ? `$${fmtMoney(input.goldOz, 2)} / oz` : '--'}${m.goldTrendBadge ? `  ${m.goldTrendBadge}` : ''}`,
         `┃ 🏆 តម្លៃខ្មែរ : ${m.taelPrice !== null ? `$${fmtMoney(m.taelPrice, 2)} / តម្លឹង` : '--'} | ${m.chiPrice !== null ? `$${fmtMoney(m.chiPrice, 2)} / ជី` : '--'}`,
+      ];
+      if (Array.isArray(input.goldShopQuotes) && input.goldShopQuotes.length > 0) {
+        for (const q of input.goldShopQuotes.slice(0, 2)) {
+          if (q.summary && q.summary.trim()) {
+            goldLines.push(`┃ 🏪 ${q.shopName} : ${q.summary.trim()}`);
+          }
+        }
+      }
+      goldLines.push(
         `┃ 🔮 ព្យាករណ៍ : ${m.goldStats.forecastLabel} (${m.goldStats.forecastConf}%)`,
         `┃ 📶 RSI : ${buildRsiBar(m.goldStats.rsi)}`,
         `┃ 🧠 ICT : ${m.goldStats.ictLine}`,
-        `┗━━ 👉 ផែនការ : ${m.goldPlanLabel}${m.goldStats.next !== null ? ` (ប៉ាន់ស្មាន: $${m.goldStats.next.toFixed(2)})` : ''}`,
-      ];
+        `┗━━ 👉 ផែនការ : ${m.goldPlanLabel}${m.goldStats.next !== null ? ` (ប៉ាន់ស្មាន: $${m.goldStats.next.toFixed(2)})` : ''}`
+      );
+      return goldLines;
     }
     return [
       `┏━━ ⛽ តម្លៃសាំង & ម៉ាស៊ូត${updatedTag}`,
       `┃ 🇰🇭 កម្ពុជា : សាំង ${khGasStr} | ម៉ាស៊ូត ${khDieStr}`,
+      `┃ 🏢 ស្ថានីយ : TotalEnergies · Caltex · Tela (MoC)`,
       `┃ 🛢️ អន្តរជាតិ : Brent ${brentStr} | WTI ${wtiStr}`,
       `┗━━ 🔮 ព្យាករណ៍ : ${getOilForecastLabel(input.brentChangePct)}`,
     ];
@@ -590,17 +607,17 @@ export function buildTelegramReportV10Markdown(input: TelegramReportInput): stri
   const acledaStr =
     input.acledaBuy !== null && input.acledaSell !== null
       ? `ទិញ ${mdCode(fmtIntComma(input.acledaBuy))} \\| លក់ ${mdCode(fmtIntComma(input.acledaSell))} KHR${m.acledaDeltaBadge ? `  ${escapeMdV2(m.acledaDeltaBadge)}` : ''}`
-      : mdItalic('មិនទាន់មានទិន្នន័យ');
-  const marketStr =
-    input.marketBuy !== null && input.marketSell !== null
-      ? `ទិញ ${mdCode(fmtIntComma(input.marketBuy))} \\| លក់ ${mdCode(fmtIntComma(input.marketSell))} KHR`
-      : mdItalic('មិនទាន់មានទិន្នន័យ');
+      : mdCode('--');
+  const hasMarketRate = input.marketBuy !== null && input.marketSell !== null;
+  const marketStr = hasMarketRate
+    ? `ទិញ ${mdCode(fmtIntComma(input.marketBuy))} \\| លក់ ${mdCode(fmtIntComma(input.marketSell))} KHR`
+    : '';
   const gapText =
     m.gap !== null ? ` \\(គម្លាត: ${escapeMdV2(`${m.gap >= 0 ? '+' : ''}${m.gap.toFixed(2)}៛`)}\\)` : '';
   const interStr =
     input.interRate !== null
       ? `${mdCode(`${fmtMoney(input.interRate, 2)} KHR`)}${gapText}${m.interTrendBadge ? `  ${escapeMdV2(m.interTrendBadge)}` : ''}`
-      : mdItalic('មិនទាន់មានទិន្នន័យ');
+      : mdCode('--');
 
   const khGasStr =
     input.khGasoline !== null ? `${fmtIntComma(input.khGasoline)} ៛/L` : '--';
@@ -623,35 +640,51 @@ export function buildTelegramReportV10Markdown(input: TelegramReportInput): stri
 
   const buildDetailedMdCard = (asset: TelegramAssetKey): string[] => {
     if (asset === 'forex') {
-      return [
+      const fxLines = [
         `┏━━ 💵 ${mdBold('អត្រាប្តូរប្រាក់ USD/KHR')}${updatedTag}`,
         `┃ 🏦 ${mdBold('ACLEDA BANK')} : ${acledaStr}`,
-        `┃ 🏪 ${mdBold('ផ្សារក្រៅផ្លូវការ')} : ${marketStr}`,
+      ];
+      if (hasMarketRate) {
+        fxLines.push(`┃ 🏪 ${mdBold('ផ្សារក្រៅផ្លូវការ')} : ${marketStr}`);
+      }
+      fxLines.push(
         `┃ 🌍 ${mdBold('Forex អន្តរជាតិ')} : ${interStr}`,
         `┃ 🔮 ព្យាករណ៍ : ${mdBold(m.fxStats.forecastLabel)} \\(${escapeMdV2(`${m.fxStats.forecastConf}%`)}\\)`,
         `┃ 📶 RSI : ${mdCode(buildRsiBar(m.fxStats.rsi))}`,
         `┃ 🧠 ICT : ${escapeMdV2(m.fxStats.ictLine)}`,
-        `┗━━ 📢 ណែនាំ : ${mdBold(m.fxAction)}`,
-      ];
+        `┗━━ 📢 ណែនាំ : ${mdBold(m.fxAction)}`
+      );
+      return fxLines;
     }
     if (asset === 'gold') {
       const goldNext =
         m.goldStats.next !== null
           ? ` \\(ប៉ាន់ស្មាន: ${mdCode(`$${m.goldStats.next.toFixed(2)}`)}\\)`
           : '';
-      return [
+      const goldLines = [
         `┏━━ 🥇 ${mdBold('តម្លៃមាស & ICT XAU/USD')}${updatedTag}`,
         `┃ 💰 អន្តរជាតិ : ${input.goldOz !== null ? mdCode(`$${fmtMoney(input.goldOz, 2)} / oz`) : mdCode('--')}${m.goldTrendBadge ? `  ${escapeMdV2(m.goldTrendBadge)}` : ''}`,
         `┃ 🏆 តម្លៃខ្មែរ : ${m.taelPrice !== null ? mdCode(`$${fmtMoney(m.taelPrice, 2)} / តម្លឹង`) : mdCode('--')} \\| ${m.chiPrice !== null ? mdCode(`$${fmtMoney(m.chiPrice, 2)} / ជី`) : mdCode('--')}`,
+      ];
+      if (Array.isArray(input.goldShopQuotes) && input.goldShopQuotes.length > 0) {
+        for (const q of input.goldShopQuotes.slice(0, 2)) {
+          if (q.summary && q.summary.trim()) {
+            goldLines.push(`┃ 🏪 ${mdBold(q.shopName)} : ${escapeMdV2(q.summary.trim())}`);
+          }
+        }
+      }
+      goldLines.push(
         `┃ 🔮 ព្យាករណ៍ : ${mdBold(m.goldStats.forecastLabel)} \\(${escapeMdV2(`${m.goldStats.forecastConf}%`)}\\)`,
         `┃ 📶 RSI : ${mdCode(buildRsiBar(m.goldStats.rsi))}`,
         `┃ 🧠 ICT : ${escapeMdV2(m.goldStats.ictLine)}`,
-        `┗━━ 👉 ផែនការ : ${mdBold(m.goldPlanLabel)}${goldNext}`,
-      ];
+        `┗━━ 👉 ផែនការ : ${mdBold(m.goldPlanLabel)}${goldNext}`
+      );
+      return goldLines;
     }
     return [
       `┏━━ ⛽ ${mdBold('តម្លៃសាំង & ម៉ាស៊ូត')}${updatedTag}`,
       `┃ 🇰🇭 កម្ពុជា : សាំង ${mdCode(khGasStr)} \\| ម៉ាស៊ូត ${mdCode(khDieStr)}`,
+      `┃ 🏢 ស្ថានីយ : ${escapeMdV2('TotalEnergies · Caltex · Tela (MoC)')}`,
       `┃ 🛢️ អន្តរជាតិ : Brent ${brentStr} \\| WTI ${wtiStr}`,
       `┗━━ 🔮 ព្យាករណ៍ : ${mdBold(getOilForecastLabel(input.brentChangePct))}`,
     ];

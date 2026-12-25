@@ -1,5 +1,29 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 export const BOT_TOKEN_PATTERN = /^[0-9]{6,15}:[A-Za-z0-9_-]{15,}$/;
 export const CHAT_ID_PATTERN = /^(@[a-zA-Z0-9_]{4,64}|-?[0-9]{5,20})$/;
+
+const STATE_CACHE_PATH = path.join('/tmp', 'goldrateoil-auto-state.json');
+
+function readPersistedAutoCheckState(): AutoCheckState {
+  try {
+    if (!fs.existsSync(STATE_CACHE_PATH)) return {};
+    const raw = fs.readFileSync(STATE_CACHE_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as AutoCheckState;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function savePersistedAutoCheckState(state: AutoCheckState): void {
+  try {
+    fs.writeFileSync(STATE_CACHE_PATH, JSON.stringify(state), 'utf8');
+  } catch {
+    // Ignore read-only filesystem errors
+  }
+}
 
 export interface AutoCheckState {
   initialized?: boolean;
@@ -15,6 +39,8 @@ export interface AutoCheckState {
   khDiesel?: number;
   mocAnnouncementUrl?: string;
   mocEffectivePeriod?: string;
+  acledaAsOf?: string;
+  goldShopQuotes?: Array<{shopName: string; summary: string; url?: string}>;
   updatedAt?: string;
 }
 
@@ -85,7 +111,7 @@ export function getTelegramStore(): TelegramRuntimeStore {
       lastTriggeredTopics: [],
       totalSentCount: 0,
       lastMocCheckedAt: 0,
-      autoCheckState: {},
+      autoCheckState: readPersistedAutoCheckState(),
       schedulerStarted: false,
       schedulerTimer: null,
       checkInFlight: false,
