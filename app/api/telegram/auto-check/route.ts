@@ -300,6 +300,7 @@ async function fetchForexLive(includeGlobal: boolean) {
     acledaAsOf: string | null;
     nbcRate: number | null;
     interRate: number | null;
+    interRateSource: string | null;
     interSeries: number[];
     interOhlc: OHLCPoint[];
   } = {
@@ -308,6 +309,7 @@ async function fetchForexLive(includeGlobal: boolean) {
     acledaAsOf: null,
     nbcRate: null,
     interRate: null,
+    interRateSource: null,
     interSeries: [],
     interOhlc: [],
   };
@@ -391,7 +393,10 @@ async function fetchForexLive(includeGlobal: boolean) {
   if (yfRes?.status === 'fulfilled' && yfRes.value.ok) {
     try {
       const parsed = parseYahooSeries((await yfRes.value.json()) as YahooChartJson);
-      if (parsed.price !== null && parsed.price > 3500) out.interRate = parsed.price;
+      if (parsed.price !== null && parsed.price > 3500) {
+        out.interRate = parsed.price;
+        out.interRateSource = 'Yahoo Finance KHR=X';
+      }
       out.interSeries = parsed.series.filter((v) => v > 3500);
       out.interOhlc = parsed.ohlc.filter((c) => c.close > 3500);
     } catch {
@@ -399,12 +404,14 @@ async function fetchForexLive(includeGlobal: boolean) {
     }
   }
 
-  if (erRes?.status === 'fulfilled' && erRes.value.ok) {
+  // Backup only: use open.er-api.com (daily update) ONLY when Yahoo KHR=X is unavailable
+  if (out.interRate === null && erRes?.status === 'fulfilled' && erRes.value.ok) {
     try {
       const j = (await erRes.value.json()) as {rates?: {KHR?: number}};
       const khr = j?.rates?.KHR;
       if (typeof khr === 'number' && khr > 3500) {
         out.interRate = Number(khr.toFixed(2));
+        out.interRateSource = 'open.er-api.com (backup)';
       }
     } catch {
       // ignore
@@ -1131,7 +1138,7 @@ async function runAutoCheckCore(options: {
         sources: {
           acleda: 'https://www.acledabank.com.kh/kh/eng/ps_cmforeignexchange',
           nbc: 'https://www.nbc.gov.kh/english/economic_research/exchange_rate.php',
-          interRate: 'open.er-api.com / Yahoo Finance KHR=X',
+          interRate: fx.interRateSource || 'UNAVAILABLE',
           gold: 'gold-api.com XAU / Binance PAXGUSDT / Yahoo Finance GC=F',
           brentWti: 'Yahoo Finance BZ=F / CL=F',
           khFuel: oil.khSource || 'UNAVAILABLE',

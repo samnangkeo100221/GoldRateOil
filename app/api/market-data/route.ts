@@ -223,6 +223,7 @@ export async function GET(req: NextRequest) {
 
   // 1 & 2. Independent FOREX + ACLEDA + NBC + DXY + US10Y section
   let interRate: number | null = null;
+  let interRateSource: string | null = null;
   let fxChangePct: number | null = null;
   let rateLabels: string[] = [];
   let interSeries: number[] = [];
@@ -283,6 +284,7 @@ export async function GET(req: NextRequest) {
         const parsed = parseYahooChart(yfJson, tf, 3500, tf === '1y' ? 36 : 20);
         if (parsed.regularMarketPrice) {
           interRate = parsed.regularMarketPrice;
+          interRateSource = 'Yahoo Finance KHR=X';
         }
         if (parsed.ohlc.length > 0) {
           rateLabels = parsed.labels;
@@ -300,8 +302,10 @@ export async function GET(req: NextRequest) {
           EUR: typeof r.EUR === 'number' ? Number(r.EUR.toFixed(4)) : null,
           CNY: typeof r.CNY === 'number' ? Number(r.CNY.toFixed(4)) : null,
         };
-        if (r.KHR && Number(r.KHR) > 3500) {
+        // Backup only: use open.er-api.com (daily update) ONLY when Yahoo KHR=X is unavailable
+        if (interRate === null && r.KHR && Number(r.KHR) > 3500) {
           interRate = Number(Number(r.KHR).toFixed(2));
+          interRateSource = 'open.er-api.com (backup)';
           if (interOhlc.length > 0) {
             const last = {...interOhlc[interOhlc.length - 1], close: interRate};
             if (interRate > last.high) last.high = interRate;
@@ -390,7 +394,7 @@ export async function GET(req: NextRequest) {
     }
 
     diagnostics.forex = {
-      source: 'Yahoo Finance (KHR=X, DXY, US10Y) & ExchangeRate-API',
+      source: `${interRateSource || 'Yahoo Finance KHR=X (backup: open.er-api.com)'} · DXY / US10Y`,
       status: interRate !== null ? 'LIVE' : 'NO_DATA',
       latencyMs: Date.now() - t0Forex,
       detail:
@@ -771,7 +775,7 @@ export async function GET(req: NextRequest) {
         ? {
             acleda: acledaBuy !== null && acledaSell !== null ? 'https://www.acledabank.com.kh/kh/eng/ps_cmforeignexchange' : null,
             nbc: nbcRate !== null ? 'https://www.nbc.gov.kh/english/economic_research/exchange_rate.php' : null,
-            interRate: interRate !== null ? 'open.er-api.com / Yahoo Finance KHR=X' : null,
+            interRate: interRateSource,
           }
         : {}),
       ...(wantGold
