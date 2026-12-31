@@ -8,6 +8,7 @@ import {
   recordGeminiCall,
   recordGeminiQuotaError,
 } from '@/lib/gemini-quota';
+import {sanitizePureKhmer} from '@/lib/khmer-text';
 
 const TRANSLATE_CACHE_FILE = path.join('/tmp', 'goldrateoil-translate-cache.json');
 
@@ -213,11 +214,10 @@ async function translateBatchViaGemini(
     );
     const parsed = JSON.parse(aiResp.text || '[]') as unknown;
     if (Array.isArray(parsed) && parsed.length === texts.length) {
-      return parsed.map((item, idx) =>
-        typeof item === 'string' && item.trim().length > 2
-          ? item.trim()
-          : texts[idx]
-      );
+      return parsed.map((item, idx) => {
+        const cleaned = typeof item === 'string' ? sanitizePureKhmer(item) : '';
+        return cleaned.length > 2 ? cleaned : texts[idx];
+      });
     }
   } catch (err) {
     if (isQuotaExceededError(err)) {

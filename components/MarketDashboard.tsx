@@ -71,6 +71,7 @@ import {
 import AiForecastStudio from '@/components/AiForecastStudio';
 import IctFvgAutoSignalPanel from '@/components/IctFvgAutoSignalPanel';
 import HistoricalPriceChart from '@/components/HistoricalPriceChart';
+import GoldTrendChart from '@/components/GoldTrendChart';
 import MacroNewsTicker from '@/components/MacroNewsTicker';
 import LivePriceTickerBar from '@/components/LivePriceTickerBar';
 import TelegramServerAutoCard from '@/components/TelegramServerAutoCard';
@@ -1979,6 +1980,7 @@ export default function MarketDashboard() {
             taelKhr: computedTaelKhr,
             acledaBuy: curr.acledaBuy,
             acledaSell: curr.acledaSell,
+            acledaAsOf: curr.acledaAsOf,
             nbcRate: curr.nbcRate,
             interRate: curr.interRate,
             dxyPrice: curr.dxyPrice,
@@ -1988,6 +1990,7 @@ export default function MarketDashboard() {
             wtiOil: curr.wtiOil,
             khGasoline: curr.khGasoline,
             khDiesel: curr.khDiesel,
+            khFuelAsOf: curr.khFuelAsOf,
             ictSummary: `Timeframe=${curr.timeframe}, ICT=${curr.ictEnabled ? 'ON' : 'OFF'}`,
             economicEvents: calendarEvents.map((ev) => ({
               code: ev.code,
@@ -4755,7 +4758,13 @@ export default function MarketDashboard() {
                     goldPremiumPerTael={state.khGoldPremiumPerTael}
                   />
                 </div>
-                <div className="lg:col-span-2">
+                <div className="lg:col-span-2 space-y-5">
+                  <GoldTrendChart
+                    defaultInterval="1w"
+                    defaultView="both"
+                    goldPremiumPerTael={state.khGoldPremiumPerTael}
+                    usdKhrOverride={effectiveUsdKhr}
+                  />
                   <HistoricalPriceChart
                     defaultMode="gold"
                     goldPremiumPerTael={state.khGoldPremiumPerTael}

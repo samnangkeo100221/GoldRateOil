@@ -1,5 +1,5 @@
 import {NextRequest, NextResponse} from 'next/server';
-import {GoogleGenAI, Type} from '@google/genai';
+import {GoogleGenAI} from '@google/genai';
 import {
   canCallGemini,
   getGeminiQuotaStatus,
@@ -7,6 +7,11 @@ import {
   recordGeminiCall,
   recordGeminiQuotaError,
 } from '@/lib/gemini-quota';
+import {
+  PURE_KHMER_SYSTEM_RULE,
+  convertKhmerDigitsToAscii,
+  sanitizePureKhmer,
+} from '@/lib/khmer-text';
 
 const ANALYSIS_CACHE_TTL_MS = 60 * 1000;
 const analysisCache = new Map<string, {ts: number; analysis: Record<string, unknown>}>();
@@ -123,19 +128,19 @@ function clampInt(v: unknown, min: number, max: number, fallback: number) {
   return Math.max(min, Math.min(max, n));
 }
 
-function buildForecastSchema() {
+function buildForecastJsonSchema() {
   return {
-    type: Type.OBJECT,
+    type: 'object',
     properties: {
       bias: {
-        type: Type.STRING,
+        type: 'string',
         enum: ['BULLISH', 'BEARISH', 'NEUTRAL'],
       },
-      targetRange: {type: Type.STRING},
-      keySupport: {type: Type.STRING},
-      keyResistance: {type: Type.STRING},
-      confidencePct: {type: Type.INTEGER},
-      rationaleKm: {type: Type.STRING},
+      targetRange: {type: 'string'},
+      keySupport: {type: 'string'},
+      keyResistance: {type: 'string'},
+      confidencePct: {type: 'integer'},
+      rationaleKm: {type: 'string'},
     },
     required: [
       'bias',
@@ -217,19 +222,37 @@ export async function POST(req: NextRequest) {
       focusAsset,
       customQuestion,
       goldOz: body?.goldOz ?? null,
+      goldDelta: body?.goldDelta ?? null,
+      goldChangePct: body?.goldChangePct ?? null,
       taelUsd: body?.taelUsd ?? null,
       taelKhr: body?.taelKhr ?? null,
       acledaBuy: body?.acledaBuy ?? null,
       acledaSell: body?.acledaSell ?? null,
+      acledaAsOf: typeof body?.acledaAsOf === 'string' ? body.acledaAsOf : null,
+      acledaSpread:
+        typeof body?.acledaBuy === 'number' && typeof body?.acledaSell === 'number'
+          ? Number((body.acledaSell - body.acledaBuy).toFixed(0))
+          : null,
+      acledaVsForexGap:
+        typeof body?.interRate === 'number' && typeof body?.acledaSell === 'number'
+          ? Number((body.interRate - body.acledaSell).toFixed(2))
+          : null,
       nbcRate: body?.nbcRate ?? null,
       interRate: body?.interRate ?? null,
       dxyPrice: body?.dxyPrice ?? null,
       dxyChangePct: body?.dxyChangePct ?? null,
       us10yYield: body?.us10yYield ?? null,
       brentOil: body?.brentOil ?? null,
+      brentChangePct: body?.brentChangePct ?? null,
       wtiOil: body?.wtiOil ?? null,
+      wtiChangePct: body?.wtiChangePct ?? null,
       khGasoline: body?.khGasoline ?? null,
       khDiesel: body?.khDiesel ?? null,
+      khFuelAsOf: typeof body?.khFuelAsOf === 'string' ? body.khFuelAsOf : null,
+      dieselMinusGasoline:
+        typeof body?.khGasoline === 'number' && typeof body?.khDiesel === 'number'
+          ? Number((body.khDiesel - body.khGasoline).toFixed(0))
+          : null,
       recentSeriesSummary:
         typeof body?.recentSeriesSummary === 'string'
           ? body.recentSeriesSummary.slice(0, 500)
@@ -260,66 +283,76 @@ ${JSON.stringify(marketContext, null, 2)}
 
 ${
   customQuestion
-    ? `សំណួរពិសេសពីអ្នកប្រើប្រាស់៖ "${customQuestion}" — សូមឆ្លើយឱ្យចំសំណួរនៅក្នុង customAnswerKm ជាភាសាខ្មែរ។`
-    : 'ប្រសិនបើគ្មានសំណួរពិសេស សូមសរសេរចំណុចសំខាន់គួរប្រយ័ត្នបំផុតថ្ងៃនេះនៅក្នុង customAnswerKm។'
+    ? `សំណួរពិសេសពីអ្នកប្រើប្រាស់៖ "${customQuestion}" — សូមឆ្លើយឱ្យចំសំណួរ លម្អិត ច្បាស់ៗ និងងាយយល់នៅក្នុង customAnswerKm ជាភាសាខ្មែរ។`
+    : 'ប្រសិនបើគ្មានសំណួរពិសេស សូមសរសេរចំណុចសំខាន់គួរប្រយ័ត្នបំផុតថ្ងៃនេះនៅក្នុង customAnswerKm ឱ្យច្បាស់លាស់ និងងាយយល់។'
 }
 
-តម្រូវការឆ្លើយតបជា JSON ត្រឹមត្រូវ ១០០% ជាភាសាខ្មែរ (ខ្លី ច្បាស់លាស់ និងអនុវត្តបានភ្លាម)៖
-- summaryKm: សង្ខេបស្ថានភាពទីផ្សារ Actual vs Forecast និងឥទ្ធិពលម៉ាក្រូលើមាស ដុល្លារ និងប្រេង (២-៤ ប្រយោគ)។
-- goldSentiment / usdSentiment / oilSentiment: ជ្រើសរើស BULLISH, BEARISH ឬ NEUTRAL។
-- goldRiskScore / usdRiskScore / oilRiskScore / overallRiskScore: ពិន្ទុហានិភ័យចាប់ពី 1 ដល់ 10។
-- signalPaused: true ប្រសិនបើមានព័ត៌មានក្រហមជិតចេញ/ទើបចេញ ឬហានិភ័យ >= 7 (Judas Swing / High Volatility) ដែលគួរផ្អាក Entry រហូតមានការបញ្ជាក់ Liquidity Sweep + MSS + FVG។
-- pauseReasonKm: ហេតុផលខ្លីជាភាសាខ្មែរសម្រាប់ AI Risk Filter។
-- fuelNextRoundForecastKm: ការព្យាករណ៍និន្នាការឡើង/ចុះនៃតម្លៃប្រេងកម្ពុជានៅជុំបន្ទាប់ (ថ្ងៃទី ១/១១/២១) ផ្អែកលើ WTI/Brent និង USD/KHR។
-- actionRecommendationKm: អនុសាសន៍គ្រប់គ្រងហានិភ័យ (កាត់បន្ថយ Lot, រំកិល SL មក Break-even ឬរង់ចាំ FVG)។
-- keyDriversKm: បញ្ជីកត្តាជំរុញទីផ្សារសំខាន់ៗ ៣–៤ ចំណុចខ្លីៗជាភាសាខ្មែរ។
-- goldForecast / forexForecast / oilForecast: ព្យាករណ៍តម្លៃគោលដៅ (targetRange ប្រើខ្នាតត្រឹមត្រូវ ឧ. "$3,020 – $3,080 / oz", "4,010 – 4,045 ៛", "$72.5 – $76.0 / bbl"), keySupport, keyResistance, confidencePct (35–95), និង rationaleKm (១–២ ប្រយោគខ្លី)។
-- customAnswerKm: ចម្លើយផ្ទាល់សម្រាប់សំណួរអ្នកប្រើប្រាស់ ឬចំណុចសង្កត់ធ្ងន់សម្រាប់ថ្ងៃនេះ។`;
+ច្បាប់តឹងរ៉ឹង៖
+- សរសេរជាភាសាខ្មែរសុទ្ធ 100% លម្អិត ច្បាស់ៗ និងងាយយល់ (ហាមដាច់ខាតកុំលាយភាសាថៃ ឡាវ ចិន ឬអក្សរបរទេសផ្សេងៗ)។
+- ប្រើលេខអារ៉ាប់ (0-9) គ្រប់ទីកន្លែង (ឧ. 4,081 / 4,096, $3,561.23, -2.54%) កុំលាយលេខខ្មែរ។
+- បើ brentChangePct ឬ goldChangePct ជាលេខអវិជ្ជមាន (-) ត្រូវពន្យល់ឱ្យត្រូវតាមការធ្លាក់ចុះពិត កុំសរសេរផ្ទុយថា "ងើបឡើង"។
 
-    let response;
+តម្រូវការឆ្លើយតបជា JSON ត្រឹមត្រូវ 100%៖
+- summaryKm: ពន្យល់លម្អិត និងងាយយល់ពីស្ថានភាពទីផ្សារទាំង 3 (មាស, អត្រា ACLEDA & Forex, និងប្រេងក្នុងស្រុក MoC + Brent/WTI)៖ អ្វីកំពុងកើតឡើង, មូលហេតុសំខាន់ និងទំនាក់ទំនងម៉ាក្រូ (3–5 ប្រយោគច្បាស់ៗ ពេញលេញ)។
+- goldSentiment / usdSentiment / oilSentiment: ជ្រើសរើស BULLISH, BEARISH ឬ NEUTRAL ឱ្យត្រូវតាមទិន្នន័យពិត។
+- goldRiskScore / usdRiskScore / oilRiskScore / overallRiskScore: ពិន្ទុហានិភ័យចាប់ពី 1 ដល់ 10។
+- signalPaused: true ប្រសិនបើមានព័ត៌មានក្រហមជិតចេញ/ទើបចេញ ឬហានិភ័យ >= 7 ដែលគួរផ្អាក Entry រហូតមានការបញ្ជាក់ Liquidity Sweep + MSS + FVG។
+- pauseReasonKm: ពន្យល់ហេតុផលច្បាស់ៗ 1–2 ប្រយោគជាភាសាខ្មែរសម្រាប់ AI Risk Filter។
+- fuelNextRoundForecastKm: ពន្យល់លម្អិត 2–3 ប្រយោគ ពីតម្លៃប្រេងក្នុងស្រុកកម្ពុជាបច្ចុប្បន្ន (EA92 & ម៉ាស៊ូត MoC, គម្លាតម៉ាស៊ូត-សាំង) និងនិន្នាការឡើង/ចុះនៅជុំបន្ទាប់ (ថ្ងៃទី 1/11/21) ផ្អែកលើ Brent/WTI (% ប្រែប្រួលពិត) និងអត្រា ACLEDA/USD-KHR។
+- actionRecommendationKm: អនុសាសន៍គ្រប់គ្រងហានិភ័យជាក់ស្តែង ងាយយល់ (2–3 ប្រយោគ៖ ទំហំ Lot, ការរំកិល SL មក Break-even, ចំណុចរង់ចាំ FVG និងការណែនាំប្តូរ USD↔KHR នៅ ACLEDA)។
+- keyDriversKm: បញ្ជីកត្តាជំរុញទីផ្សារសំខាន់ៗ 3–4 ចំណុចច្បាស់ៗជាភាសាខ្មែរ។
+- goldForecast / forexForecast / oilForecast: ព្យាករណ៍តម្លៃគោលដៅ (targetRange ប្រើខ្នាតត្រឹមត្រូវ ឧ. "$3,550 – $3,585 / oz", "4,065 – 4,096 ៛", "$85.5 – $89.0 / bbl"), keySupport, keyResistance, confidencePct (35–95), និង rationaleKm (2–3 ប្រយោគច្បាស់ៗ ងាយយល់)៖
+  • forexForecast.rationaleKm ត្រូវតែវិភាគទាំងអត្រាធនាគារអេស៊ីលីដា ACLEDA (ទិញ/លក់, គម្លាត Spread ជា៛), គម្លាត ACLEDA ធៀប Forex អន្តរជាតិ និងការណែនាំសម្រាប់អ្នកប្តូរ USD↔KHR នៅធនាគារ។
+  • oilForecast.rationaleKm ត្រូវតែវិភាគទាំងតម្លៃប្រេងក្នុងស្រុកកម្ពុជា (EA92 & ម៉ាស៊ូត ពី MoC, គម្លាតម៉ាស៊ូត-សាំង) និងឥទ្ធិពល Brent/WTI (% ប្រែប្រួលពិត)។
+- customAnswerKm: ចម្លើយលម្អិត ច្បាស់ៗ និងងាយយល់សម្រាប់សំណួរអ្នកប្រើប្រាស់ ឬចំណុចសង្កត់ធ្ងន់សម្រាប់ថ្ងៃនេះ។`;
+
+    let interaction;
     let lastError: unknown;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         recordGeminiCall('ai_analysis');
-        response = await ai.models.generateContent({
-          model: 'gemini-3.5-flash-lite',
-          contents: prompt,
-          config: {
-            systemInstruction:
-              'You are a senior institutional financial analyst and market forecaster for Cambodia and global markets. Respond strictly in valid JSON matching the schema with accurate Khmer financial terminology grounded strictly in the provided live market prices.',
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
+        interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: prompt,
+          system_instruction: PURE_KHMER_SYSTEM_RULE,
+          generation_config: {
+            thinking_level: 'minimal',
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
               properties: {
-                summaryKm: {type: Type.STRING},
+                summaryKm: {type: 'string'},
                 goldSentiment: {
-                  type: Type.STRING,
+                  type: 'string',
                   enum: ['BULLISH', 'BEARISH', 'NEUTRAL'],
                 },
                 usdSentiment: {
-                  type: Type.STRING,
+                  type: 'string',
                   enum: ['BULLISH', 'BEARISH', 'NEUTRAL'],
                 },
                 oilSentiment: {
-                  type: Type.STRING,
+                  type: 'string',
                   enum: ['BULLISH', 'BEARISH', 'NEUTRAL'],
                 },
-                goldRiskScore: {type: Type.INTEGER},
-                usdRiskScore: {type: Type.INTEGER},
-                oilRiskScore: {type: Type.INTEGER},
-                overallRiskScore: {type: Type.INTEGER},
-                signalPaused: {type: Type.BOOLEAN},
-                pauseReasonKm: {type: Type.STRING},
-                fuelNextRoundForecastKm: {type: Type.STRING},
-                actionRecommendationKm: {type: Type.STRING},
+                goldRiskScore: {type: 'integer'},
+                usdRiskScore: {type: 'integer'},
+                oilRiskScore: {type: 'integer'},
+                overallRiskScore: {type: 'integer'},
+                signalPaused: {type: 'boolean'},
+                pauseReasonKm: {type: 'string'},
+                fuelNextRoundForecastKm: {type: 'string'},
+                actionRecommendationKm: {type: 'string'},
                 keyDriversKm: {
-                  type: Type.ARRAY,
-                  items: {type: Type.STRING},
+                  type: 'array',
+                  items: {type: 'string'},
                 },
-                customAnswerKm: {type: Type.STRING},
-                goldForecast: buildForecastSchema(),
-                forexForecast: buildForecastSchema(),
-                oilForecast: buildForecastSchema(),
+                customAnswerKm: {type: 'string'},
+                goldForecast: buildForecastJsonSchema(),
+                forexForecast: buildForecastJsonSchema(),
+                oilForecast: buildForecastJsonSchema(),
               },
               required: [
                 'summaryKm',
@@ -342,6 +375,7 @@ ${
               ],
             },
           },
+          store: false,
         });
         break;
       } catch (err) {
@@ -352,11 +386,11 @@ ${
       }
     }
 
-    if (!response) {
+    if (!interaction) {
       throw lastError ?? new Error('Gemini API request failed');
     }
 
-    const rawText = (response.text ?? '').trim();
+    const rawText = (interaction.output_text ?? '').trim();
     if (!rawText) {
       return NextResponse.json(
         {ok: false, error: 'Gemini API មិនបានបញ្ជូនលទ្ធផលត្រឡប់មកវិញទេ។'},
@@ -367,15 +401,18 @@ ${
     const parsed = JSON.parse(rawText);
     const parseForecast = (raw: Record<string, unknown> | undefined) => ({
       bias: normalizeSentiment(raw?.bias),
-      targetRange: String(raw?.targetRange || '--'),
-      keySupport: String(raw?.keySupport || '--'),
-      keyResistance: String(raw?.keyResistance || '--'),
+      targetRange:
+        convertKhmerDigitsToAscii(sanitizePureKhmer(raw?.targetRange || '--')) || '--',
+      keySupport:
+        convertKhmerDigitsToAscii(sanitizePureKhmer(raw?.keySupport || '--')) || '--',
+      keyResistance:
+        convertKhmerDigitsToAscii(sanitizePureKhmer(raw?.keyResistance || '--')) || '--',
       confidencePct: clampInt(raw?.confidencePct, 25, 95, 60),
-      rationaleKm: String(raw?.rationaleKm || ''),
+      rationaleKm: sanitizePureKhmer(raw?.rationaleKm || ''),
     });
 
     const analysisPayload = {
-      summaryKm: String(parsed.summaryKm || ''),
+      summaryKm: sanitizePureKhmer(parsed.summaryKm || ''),
       goldSentiment: normalizeSentiment(parsed.goldSentiment),
       usdSentiment: normalizeSentiment(parsed.usdSentiment),
       oilSentiment: normalizeSentiment(parsed.oilSentiment),
@@ -384,14 +421,14 @@ ${
       oilRiskScore: clampInt(parsed.oilRiskScore, 1, 10, 5),
       overallRiskScore: clampInt(parsed.overallRiskScore, 1, 10, 5),
       signalPaused: Boolean(parsed.signalPaused),
-      pauseReasonKm: String(parsed.pauseReasonKm || ''),
-      fuelNextRoundForecastKm: String(parsed.fuelNextRoundForecastKm || ''),
-      actionRecommendationKm: String(parsed.actionRecommendationKm || ''),
+      pauseReasonKm: sanitizePureKhmer(parsed.pauseReasonKm || ''),
+      fuelNextRoundForecastKm: sanitizePureKhmer(parsed.fuelNextRoundForecastKm || ''),
+      actionRecommendationKm: sanitizePureKhmer(parsed.actionRecommendationKm || ''),
       horizon,
       keyDriversKm: Array.isArray(parsed.keyDriversKm)
-        ? parsed.keyDriversKm.slice(0, 5).map((x: unknown) => String(x))
+        ? parsed.keyDriversKm.slice(0, 5).map((x: unknown) => sanitizePureKhmer(x))
         : [],
-      customAnswerKm: String(parsed.customAnswerKm || ''),
+      customAnswerKm: sanitizePureKhmer(parsed.customAnswerKm || ''),
       goldForecast: parseForecast(parsed.goldForecast),
       forexForecast: parseForecast(parsed.forexForecast),
       oilForecast: parseForecast(parsed.oilForecast),

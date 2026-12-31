@@ -1,6 +1,113 @@
 'use client';
 
+import React, {useCallback, useEffect, useState} from 'react';
 import dynamic from 'next/dynamic';
+import {
+  Activity,
+  ArrowLeft,
+  ArrowUpRight,
+  Clock,
+  Coins,
+  DollarSign,
+  Fuel,
+  Landmark,
+  RefreshCw,
+  ShieldAlert,
+  SlidersHorizontal,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react';
+import {motion} from 'motion/react';
+import GoldTrendChart from '@/components/GoldTrendChart';
+
+const OZ_TO_TAEL = 37.5 / 31.1034768;
+
+interface AutoCheckSnapshot {
+  ok: boolean;
+  checkedAt?: string;
+  marketsOpen?: boolean;
+  current?: {
+    forex?: {
+      acledaBuy?: number | null;
+      acledaSell?: number | null;
+      acledaAsOf?: string | null;
+      nbcRate?: number | null;
+      interRate?: number | null;
+    };
+    goldOz?: number | null;
+    fuel?: {
+      brent?: number | null;
+      brentChangePct?: number | null;
+      wti?: number | null;
+      khEa92?: number | null;
+      khEa95?: number | null;
+      ea95Verified?: boolean;
+      khDiesel?: number | null;
+      khSource?: string | null;
+      khAsOf?: string | null;
+      mocAnnouncementUrl?: string | null;
+    };
+  };
+  analysis?: {
+    session?: string;
+    forex?: {
+      acledaSpread?: number | null;
+      acledaNote?: string;
+      gap?: number | null;
+      changePct?: number | null;
+      rsi?: number | null;
+      rsiBar?: string;
+      forecastLabel?: string;
+      forecastConf?: number;
+      trend?: string;
+      targetRate?: number | null;
+      ictSig?: string;
+      ictLine?: string;
+      action?: string;
+      riskLabel?: string;
+      riskNote?: string;
+    };
+    gold?: {
+      changePct?: number | null;
+      delta?: number | null;
+      rsi?: number | null;
+      rsiBar?: string;
+      forecastLabel?: string;
+      forecastConf?: number;
+      trend?: string;
+      targetPrice?: number | null;
+      ictSig?: string;
+      ictLine?: string;
+      planLabel?: string;
+      riskLabel?: string;
+      riskNote?: string;
+    };
+    fuel?: {
+      khGasoline?: number | null;
+      khDiesel?: number | null;
+      dieselSpread?: number | null;
+      domesticNote?: string;
+      brentChangePct?: number | null;
+      forecastLabel?: string;
+      riskLabel?: string;
+      riskNote?: string;
+    };
+  };
+  hybridAiQuota?: {
+    dayKey: string;
+    fx: string;
+    gold: string;
+    fuel: string;
+  };
+  verification?: {
+    sources?: {
+      interRate?: string;
+      gold?: string;
+      brentWti?: string;
+      khFuel?: string;
+    };
+  };
+}
 
 function DashboardSkeleton() {
   return (
@@ -9,7 +116,6 @@ function DashboardSkeleton() {
       aria-busy="true"
       aria-label="កំពុងផ្ទុកផ្ទាំងតាមដានទីផ្សារ"
     >
-      {/* Top Header Skeleton */}
       <div className="bg-[#0D253F] border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -19,96 +125,665 @@ function DashboardSkeleton() {
               <div className="h-2.5 w-28 rounded bg-white/10 animate-pulse" />
             </div>
           </div>
-          <div className="hidden sm:flex items-center gap-2">
-            <div className="h-8 w-20 rounded-lg bg-white/10 animate-pulse" />
-            <div className="h-8 w-24 rounded-lg bg-white/10 animate-pulse" />
-            <div className="h-8 w-8 rounded-lg bg-white/10 animate-pulse" />
-          </div>
-        </div>
-
-        {/* Ticker Bar Skeleton */}
-        <div className="border-t border-white/10 bg-slate-950/60">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-9 flex items-center gap-4 overflow-hidden">
-            {Array.from({length: 6}).map((_, i) => (
-              <div
-                key={i}
-                className="flex items-center gap-2 shrink-0"
-              >
-                <div className="h-2 w-2 rounded-full bg-emerald-400/40 animate-pulse" />
-                <div className="h-3 w-12 rounded bg-white/10 animate-pulse" />
-                <div className="h-3 w-16 rounded bg-white/15 animate-pulse" />
-              </div>
-            ))}
-          </div>
+          <div className="h-8 w-36 rounded-lg bg-white/10 animate-pulse" />
         </div>
       </div>
-
-      {/* Main Content Skeleton */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-5 space-y-5">
-        {/* Session Strip Skeleton */}
-        <div className="h-12 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="h-5 w-20 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
-            <div className="h-4 w-48 rounded bg-slate-200/80 dark:bg-slate-800/80 animate-pulse" />
-          </div>
-          <div className="h-5 w-28 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
-        </div>
-
-        {/* KPI Cards Grid Skeleton */}
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-5">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {Array.from({length: 4}).map((_, i) => (
             <div
               key={i}
-              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3 shadow-sm"
-            >
-              <div className="flex items-center justify-between">
-                <div className="h-3.5 w-24 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
-                <div className="h-6 w-6 rounded-lg bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
-              </div>
-              <div className="h-8 w-36 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
-              <div className="flex items-center justify-between pt-1">
-                <div className="h-3 w-20 rounded bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
-                <div className="h-3 w-14 rounded bg-slate-200/70 dark:bg-slate-800/70 animate-pulse" />
-              </div>
-            </div>
+              className="h-36 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse"
+            />
           ))}
         </div>
-
-        {/* Chart & Analysis Skeleton */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="lg:col-span-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="h-5 w-48 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
-              <div className="flex gap-1.5">
-                <div className="h-7 w-12 rounded-md bg-slate-200 dark:bg-slate-800 animate-pulse" />
-                <div className="h-7 w-12 rounded-md bg-slate-200 dark:bg-slate-800 animate-pulse" />
-                <div className="h-7 w-12 rounded-md bg-slate-200 dark:bg-slate-800 animate-pulse" />
-              </div>
-            </div>
-            <div className="h-64 w-full rounded-lg bg-slate-100 dark:bg-slate-800/60 animate-pulse" />
-          </div>
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-            <div className="h-5 w-36 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
-            <div className="space-y-2.5 pt-2">
-              {Array.from({length: 5}).map((_, i) => (
-                <div
-                  key={i}
-                  className="h-11 rounded-lg bg-slate-100 dark:bg-slate-800/60 animate-pulse"
-                />
-              ))}
-            </div>
-          </div>
-        </div>
+        <div className="h-96 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse" />
       </main>
     </div>
   );
 }
 
-const MarketDashboard = dynamic(() => import('@/components/MarketDashboard'), {
+const FullMarketDashboard = dynamic(() => import('@/components/MarketDashboard'), {
   ssr: false,
   loading: () => <DashboardSkeleton />,
 });
 
+function fmtMoney(v: number | null | undefined, digits = 2): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return '--';
+  return `$${v.toLocaleString('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })}`;
+}
+
+function fmtKhr(v: number | null | undefined): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return '--';
+  return `${Math.round(v).toLocaleString('en-US')} ៛`;
+}
+
+function RsiMeter({value}: {value: number | null | undefined}) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return <span className="font-mono text-xs text-slate-400">--</span>;
+  }
+  const pct = Math.max(0, Math.min(100, value));
+  const color =
+    value >= 70
+      ? 'bg-rose-500'
+      : value <= 30
+        ? 'bg-emerald-500'
+        : 'bg-amber-500';
+  const label =
+    value >= 70 ? 'ទិញជ្រុល (OB)' : value <= 30 ? 'លក់ជ្រុល (OS)' : 'តុល្យភាព';
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between text-[11px]">
+        <span className="text-slate-500 dark:text-slate-400">RSI (14) · {label}</span>
+        <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+          {value.toFixed(1)}%
+        </span>
+      </div>
+      <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+        <div
+          className={`h-full rounded-full transition-all duration-300 ${color}`}
+          style={{width: `${pct}%`}}
+        />
+      </div>
+    </div>
+  );
+}
+
+export function MarketDashboard({
+  onOpenFullWorkspace,
+}: {
+  onOpenFullWorkspace?: () => void;
+}) {
+  const [snapshot, setSnapshot] = useState<AutoCheckSnapshot | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [ictTab, setIctTab] = useState<'gold' | 'forex' | 'fuel'>('gold');
+
+  const fetchLive = useCallback(async (isManual = false) => {
+    if (isManual) setRefreshing(true);
+    try {
+      const resp = await fetch('/api/telegram/auto-check?dryRun=1', {
+        cache: 'no-store',
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const json = (await resp.json()) as AutoCheckSnapshot;
+      if (!json?.ok) throw new Error('Invalid snapshot');
+      setSnapshot(json);
+      setError(null);
+    } catch {
+      setError('មិនអាចទាញទិន្នន័យទីផ្សារផ្ទាល់បានទេ សូមចុចផ្ទុកឡើងវិញ។');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchLive(false);
+    const id = window.setInterval(() => {
+      void fetchLive(false);
+    }, 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [fetchLive]);
+
+  const fx = snapshot?.current?.forex;
+  const fuel = snapshot?.current?.fuel;
+  const goldOz =
+    typeof snapshot?.current?.goldOz === 'number'
+      ? snapshot.current.goldOz
+      : null;
+  const goldTaelUsd = goldOz !== null ? Number((goldOz * OZ_TO_TAEL).toFixed(2)) : null;
+  const goldChiUsd = goldTaelUsd !== null ? Number((goldTaelUsd / 10).toFixed(2)) : null;
+  const usdKhrRef = fx?.acledaSell ?? fx?.interRate ?? null;
+  const goldTaelKhr =
+    goldTaelUsd !== null && typeof usdKhrRef === 'number' && usdKhrRef > 0
+      ? goldTaelUsd * usdKhrRef
+      : null;
+  const acledaSpread =
+    typeof fx?.acledaBuy === 'number' && typeof fx?.acledaSell === 'number'
+      ? Math.round(fx.acledaSell - fx.acledaBuy)
+      : null;
+  const brentPct =
+    typeof fuel?.brentChangePct === 'number' && Number.isFinite(fuel.brentChangePct)
+      ? fuel.brentChangePct
+      : null;
+
+  const goldA = snapshot?.analysis?.gold;
+  const fxA = snapshot?.analysis?.forex;
+  const fuelA = snapshot?.analysis?.fuel;
+
+  if (loading && !snapshot) {
+    return <DashboardSkeleton />;
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* Top Header */}
+      <header className="sticky top-0 z-30 bg-[#0D253F] text-white border-b border-white/10 shadow-sm">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-slate-950 shadow-sm">
+              <Coins className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="truncate text-sm sm:text-base font-bold tracking-tight">
+                GoldRateOil · តាមដានទីផ្សារ
+              </h1>
+              <p className="truncate text-[11px] text-slate-300">
+                មាស · USD/KHR (ACLEDA) · ប្រេង MoC · វិភាគ ICT
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void fetchLive(true)}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">អាប់ដេត</span>
+            </button>
+            {onOpenFullWorkspace && (
+              <button
+                type="button"
+                onClick={onOpenFullWorkspace}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 px-3 py-1.5 text-xs font-bold transition-colors shadow-sm"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>Telegram & AI</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-5 space-y-5">
+        {/* Session & Quota Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
+              <Activity className="h-3.5 w-3.5 text-emerald-500" />
+              Session: {snapshot?.analysis?.session || '--'}
+            </span>
+            {snapshot?.checkedAt && (
+              <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 font-mono">
+                <Clock className="h-3 w-3" />
+                {snapshot.checkedAt}
+              </span>
+            )}
+          </div>
+          {snapshot?.hybridAiQuota && (
+            <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+              AI ថ្ងៃនេះ: FX {snapshot.hybridAiQuota.fx} · មាស {snapshot.hybridAiQuota.gold} · ប្រេង{' '}
+              {snapshot.hybridAiQuota.fuel}
+            </div>
+          )}
+        </div>
+
+        {error && (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-4 py-3 text-xs text-rose-700 dark:text-rose-300">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => void fetchLive(true)}
+              className="font-semibold underline underline-offset-2 shrink-0"
+            >
+              សាកល្បងម្ដងទៀត
+            </button>
+          </div>
+        )}
+
+        {/* 4 Live Tracking Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* Card 1: International Gold */}
+          <motion.div
+            initial={{opacity: 0, y: 6}}
+            animate={{opacity: 1, y: 0}}
+            transition={{duration: 0.22}}
+            className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col justify-between"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                មាសអន្តរជាតិ (XAU/USD)
+              </span>
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                <Coins className="h-4 w-4" />
+              </span>
+            </div>
+            <div className="mt-2.5">
+              <div className="font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
+                {fmtMoney(goldOz)}
+                <span className="ml-1 text-xs font-normal text-slate-400">/ oz</span>
+              </div>
+              <div className="mt-1 flex items-center gap-2 text-xs">
+                {typeof goldA?.delta === 'number' && (
+                  <span
+                    className={`inline-flex items-center gap-0.5 font-mono font-semibold ${
+                      goldA.delta >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {goldA.delta >= 0 ? (
+                      <TrendingUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <TrendingDown className="h-3.5 w-3.5" />
+                    )}
+                    {goldA.delta >= 0 ? '+' : ''}
+                    {goldA.delta.toFixed(2)}$
+                  </span>
+                )}
+                {goldA?.planLabel && (
+                  <span className="text-slate-500 dark:text-slate-400">{goldA.planLabel}</span>
+                )}
+              </div>
+            </div>
+            <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-400 truncate">
+              ប្រភព: gold-api.com / Binance / GC=F
+            </div>
+          </motion.div>
+
+          {/* Card 2: Local Cambodia Gold */}
+          <motion.div
+            initial={{opacity: 0, y: 6}}
+            animate={{opacity: 1, y: 0}}
+            transition={{duration: 0.25, delay: 0.04}}
+            className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col justify-between"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                មាសក្នុងស្រុកកម្ពុជា
+              </span>
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                <Landmark className="h-4 w-4" />
+              </span>
+            </div>
+            <div className="mt-2.5">
+              <div className="font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
+                {fmtMoney(goldTaelUsd)}
+                <span className="ml-1 text-xs font-normal text-slate-400">/ តម្លឹង</span>
+              </div>
+              <div className="mt-1 flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                <span className="font-mono font-semibold tabular-nums">
+                  1 ជី ≈ {fmtMoney(goldChiUsd)}
+                </span>
+                {goldTaelKhr !== null && (
+                  <span className="font-mono text-[11px] text-slate-400">
+                    ≈ {(goldTaelKhr / 1_000_000).toFixed(2)}M ៛
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-400">
+              គណនាតាម 37.5g / 31.1035g (10 ជី = 1 តម្លឹង)
+            </div>
+          </motion.div>
+
+          {/* Card 3: USD/KHR & ACLEDA Bank */}
+          <motion.div
+            initial={{opacity: 0, y: 6}}
+            animate={{opacity: 1, y: 0}}
+            transition={{duration: 0.28, delay: 0.08}}
+            className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col justify-between"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                USD/KHR · ACLEDA Bank
+              </span>
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400">
+                <DollarSign className="h-4 w-4" />
+              </span>
+            </div>
+            <div className="mt-2.5 space-y-1.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">ACLEDA ទិញ/លក់</span>
+                <span className="font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
+                  {typeof fx?.acledaBuy === 'number' && typeof fx?.acledaSell === 'number'
+                    ? `${Math.round(fx.acledaBuy).toLocaleString()} / ${Math.round(fx.acledaSell).toLocaleString()} ៛`
+                    : '--'}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2 text-xs">
+                <span className="text-slate-500 dark:text-slate-400">Forex អន្តរជាតិ</span>
+                <span className="font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+                  {typeof fx?.interRate === 'number' ? `${fx.interRate.toFixed(2)} ៛` : '--'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>Spread: {acledaSpread !== null ? `${acledaSpread}៛` : '--'}</span>
+                {typeof fx?.nbcRate === 'number' && <span>NBC: {fmtKhr(fx.nbcRate)}</span>}
+              </div>
+            </div>
+            <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-400 truncate">
+              {fx?.acledaAsOf ? `ACLEDA: ${fx.acledaAsOf}` : 'ប្រភព: ធនាគារ ACLEDA & KHR=X'}
+            </div>
+          </motion.div>
+
+          {/* Card 4: Local Cambodia Fuel (MoC) & Brent */}
+          <motion.div
+            initial={{opacity: 0, y: 6}}
+            animate={{opacity: 1, y: 0}}
+            transition={{duration: 0.31, delay: 0.12}}
+            className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col justify-between"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                ប្រេងក្នុងស្រុក (MoC) & Brent
+              </span>
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                <Fuel className="h-4 w-4" />
+              </span>
+            </div>
+            <div className="mt-2.5 space-y-1.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">EA92 / ម៉ាស៊ូត</span>
+                <span className="font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
+                  {typeof fuel?.khEa92 === 'number' ? Math.round(fuel.khEa92).toLocaleString() : '--'} /{' '}
+                  {typeof fuel?.khDiesel === 'number' ? Math.round(fuel.khDiesel).toLocaleString() : '--'} ៛
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>EA95</span>
+                <span className="truncate max-w-[160px] text-right">
+                  {fuel?.ea95Verified && typeof fuel?.khEa95 === 'number'
+                    ? fmtKhr(fuel.khEa95)
+                    : 'មិនមានក្នុង MoC'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-slate-500 dark:text-slate-400">Brent</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {fmtMoney(fuel?.brent)}{' '}
+                  {brentPct !== null && (
+                    <span
+                      className={
+                        brentPct >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }
+                    >
+                      ({brentPct >= 0 ? '+' : ''}
+                      {brentPct.toFixed(2)}%)
+                    </span>
+                  )}
+                </span>
+              </div>
+            </div>
+            <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px] text-slate-400">
+              <span className="truncate">{fuel?.khSource || 'ក្រសួងពាណិជ្ជកម្ម (MOC)'}</span>
+              {fuel?.mocAnnouncementUrl && (
+                <a
+                  href={fuel.mocAnnouncementUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400 hover:underline shrink-0"
+                >
+                  MoC <ArrowUpRight className="h-3 w-3" />
+                </a>
+              )}
+            </div>
+          </motion.div>
+        </div>
+
+        {/* Main Section: Recharts Gold Trend Chart + Khmer ICT Technical Analysis */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <div className="lg:col-span-2">
+            <GoldTrendChart
+              defaultInterval="1w"
+              defaultView="both"
+              usdKhrOverride={usdKhrRef}
+            />
+          </div>
+
+          {/* Khmer ICT Technical Analysis Card */}
+          <motion.section
+            initial={{opacity: 0, y: 8}}
+            animate={{opacity: 1, y: 0}}
+            transition={{duration: 0.3, delay: 0.06}}
+            className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-sm flex flex-col"
+          >
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#0D253F]/10 dark:bg-amber-500/15 text-[#0D253F] dark:text-amber-400">
+                  <ShieldAlert className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    វិភាគបច្ចេកទេស ICT
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    គណនា Math 24/7 (0 AI Quota)
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Asset Tabs */}
+            <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1 mb-4">
+              {([
+                {id: 'gold', label: 'មាស'},
+                {id: 'forex', label: 'អត្រា'},
+                {id: 'fuel', label: 'ប្រេង'},
+              ] as const).map((tab) => {
+                const active = ictTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setIctTab(tab.id)}
+                    className={`rounded-lg py-1.5 text-xs font-semibold transition-colors ${
+                      active
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Tab Content */}
+            {ictTab === 'gold' && (
+              <div className="space-y-3.5 text-xs flex-1">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">ព្យាករណ៍ Math</span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {goldA?.forecastLabel || '--'} ({goldA?.forecastConf ?? 0}%)
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">ហានិភ័យ</span>
+                    <span className="font-semibold">{goldA?.riskLabel || '--'}</span>
+                  </div>
+                  {goldA?.riskNote && (
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {goldA.riskNote}
+                    </p>
+                  )}
+                </div>
+
+                <RsiMeter value={goldA?.rsi} />
+
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-700/80 p-3 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    សញ្ញា ICT / FVG ({snapshot?.analysis?.session || '--'})
+                  </div>
+                  <p className="font-mono text-xs text-slate-800 dark:text-slate-100 leading-relaxed">
+                    {goldA?.ictLine || 'មិនទាន់មានសញ្ញា ICT ថ្មីទេ'}
+                  </p>
+                </div>
+
+                <div className="mt-auto rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/30 p-3">
+                  <div className="text-[11px] text-amber-700 dark:text-amber-300">ផែនការណែនាំ</div>
+                  <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                    <span className="font-bold text-amber-900 dark:text-amber-200">
+                      {goldA?.planLabel || '--'}
+                    </span>
+                    {typeof goldA?.targetPrice === 'number' && (
+                      <span className="font-mono text-xs text-amber-800 dark:text-amber-300">
+                        គោលដៅ: {fmtMoney(goldA.targetPrice)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {ictTab === 'forex' && (
+              <div className="space-y-3.5 text-xs flex-1">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">ព្យាករណ៍ Math</span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {fxA?.forecastLabel || '--'} ({fxA?.forecastConf ?? 0}%)
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">ហានិភ័យ</span>
+                    <span className="font-semibold">{fxA?.riskLabel || '--'}</span>
+                  </div>
+                  {fxA?.riskNote && (
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {fxA.riskNote}
+                    </p>
+                  )}
+                </div>
+
+                {fxA?.acledaNote && (
+                  <div className="rounded-xl border border-sky-200/80 dark:border-sky-500/30 bg-sky-50/70 dark:bg-sky-500/10 p-3">
+                    <div className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 mb-1">
+                      វិភាគធនាគារអេស៊ីលីដា (ACLEDA)
+                    </div>
+                    <p className="text-[11px] text-slate-800 dark:text-slate-200 leading-relaxed">
+                      {fxA.acledaNote}
+                    </p>
+                  </div>
+                )}
+
+                <RsiMeter value={fxA?.rsi} />
+
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-700/80 p-3 space-y-1">
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    សញ្ញា ICT / FVG
+                  </div>
+                  <p className="font-mono text-xs text-slate-800 dark:text-slate-100 leading-relaxed">
+                    {fxA?.ictLine || '--'}
+                  </p>
+                </div>
+
+                <div className="mt-auto rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/30 p-3">
+                  <div className="text-[11px] text-emerald-700 dark:text-emerald-300">ណែនាំ</div>
+                  <div className="mt-0.5 font-bold text-emerald-900 dark:text-emerald-200">
+                    {fxA?.action || '--'}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {ictTab === 'fuel' && (
+              <div className="space-y-3.5 text-xs flex-1">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">ព្យាករណ៍ប្រេង</span>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {fuelA?.forecastLabel || '--'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">ហានិភ័យ</span>
+                    <span className="font-semibold">{fuelA?.riskLabel || '--'}</span>
+                  </div>
+                  {fuelA?.riskNote && (
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {fuelA.riskNote}
+                    </p>
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-rose-200/80 dark:border-rose-500/30 bg-rose-50/70 dark:bg-rose-500/10 p-3 space-y-1">
+                  <div className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                    វិភាគតម្លៃក្នុងស្រុក (MoC កម្ពុជា)
+                  </div>
+                  <p className="text-[11px] text-slate-800 dark:text-slate-200 leading-relaxed">
+                    {fuelA?.domesticNote || 'មិនទាន់មានទិន្នន័យតម្លៃប្រេងក្នុងស្រុកទេ'}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-700/80 p-3 space-y-1.5 text-[11px]">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 dark:text-slate-400">សាំង EA92</span>
+                    <span className="font-mono font-semibold">{fmtKhr(fuel?.khEa92)}/L</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 dark:text-slate-400">ម៉ាស៊ូត</span>
+                    <span className="font-mono font-semibold">{fmtKhr(fuel?.khDiesel)}/L</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500 dark:text-slate-400">WTI អន្តរជាតិ</span>
+                    <span className="font-mono font-semibold">{fmtMoney(fuel?.wti)}</span>
+                  </div>
+                  {fuel?.khAsOf && (
+                    <div className="pt-1 border-t border-slate-100 dark:border-slate-800 text-slate-400">
+                      {fuel.khAsOf}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </motion.section>
+        </div>
+
+        {/* Footer */}
+        <footer className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[11px] text-slate-500 dark:text-slate-400">
+          <span>
+            ទិន្នន័យផ្ទាល់ពី ACLEDA Bank · Yahoo Finance · gold-api.com · ក្រសួងពាណិជ្ជកម្ម (MOC)
+          </span>
+          {onOpenFullWorkspace && (
+            <button
+              type="button"
+              onClick={onOpenFullWorkspace}
+              className="font-semibold text-amber-600 dark:text-amber-400 hover:underline"
+            >
+              បើកផ្ទាំងគ្រប់គ្រង Telegram, AI Studio & ប្រវត្តិតម្លៃពេញលេញ →
+            </button>
+          )}
+        </footer>
+      </main>
+    </div>
+  );
+}
+
 export default function MarketDashboardLoader() {
-  return <MarketDashboard />;
+  const [showFullWorkspace, setShowFullWorkspace] = useState(false);
+
+  if (showFullWorkspace) {
+    return (
+      <div className="min-h-screen">
+        <div className="bg-[#0D253F] border-b border-white/10 px-4 py-1.5 flex items-center justify-between text-xs text-slate-200">
+          <button
+            type="button"
+            onClick={() => setShowFullWorkspace(false)}
+            className="inline-flex items-center gap-1.5 font-semibold text-amber-300 hover:text-amber-200"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>ត្រឡប់ទៅផ្ទាំងសង្ខេប & ក្រាបមាស</span>
+          </button>
+          <span className="text-[11px] text-slate-400">ផ្ទាំងកម្រិតខ្ពស់ (Telegram · AI · History)</span>
+        </div>
+        <FullMarketDashboard />
+      </div>
+    );
+  }
+
+  return (
+    <MarketDashboard onOpenFullWorkspace={() => setShowFullWorkspace(true)} />
+  );
 }

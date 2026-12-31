@@ -18,6 +18,11 @@ import {
   toHybridAiDisplaySnapshot,
 } from '@/lib/hybrid-ai-state';
 import {translateHeadlinesToKhmer} from '@/lib/translate-khmer';
+import {
+  hasKhmerLetters,
+  isMarketRelevantNews,
+  summarizeKhmerNewsBullet,
+} from '@/lib/khmer-text';
 import {verifyOwnerRequest} from '@/lib/server-auth';
 import {
   AutoCheckState,
@@ -259,46 +264,76 @@ async function fetchLiveNewsForReport(): Promise<TelegramNewsEntry[]> {
     return cachedReportNews.items;
   }
   const khUrl =
-    'https://news.google.com/rss/search?q=Cambodia+economy+OR+fuel+OR+NBC+riel&hl=en-US&gl=US&ceid=US:en';
+    'https://news.google.com/rss/search?q=Cambodia+NBC+OR+riel+OR+fuel+OR+Ministry+of+Commerce+OR+inflation&hl=en-US&gl=US&ceid=US:en';
   const glUrl =
-    'https://news.google.com/rss/search?q=gold+price+XAU+OR+brent+oil+OR+Federal+Reserve&hl=en-US&gl=US&ceid=US:en';
+    'https://news.google.com/rss/search?q=XAU+USD+gold+OR+Brent+oil+OR+OPEC+OR+Federal+Reserve+OR+CPI+OR+NFP&hl=en-US&gl=US&ceid=US:en';
 
   const [khRes, glRes] = await Promise.allSettled([
     fetchWithTimeout(khUrl, {}, 3500),
     fetchWithTimeout(glUrl, {}, 3500),
   ]);
 
-  let items: TelegramNewsEntry[] = [];
+  // Pull a wider pool, then filter to ONLY high-impact market headlines BEFORE translating
+  const rawKh: TelegramNewsEntry[] = [];
+  const rawGl: TelegramNewsEntry[] = [];
   if (khRes.status === 'fulfilled' && khRes.value.ok) {
-    items.push(...extractRssHeadlines(await khRes.value.text(), 'CAMBODIA', 2));
+    rawKh.push(
+      ...extractRssHeadlines(await khRes.value.text(), 'CAMBODIA', 8).filter((n) =>
+        isMarketRelevantNews(n.title)
+      )
+    );
   }
   if (glRes.status === 'fulfilled' && glRes.value.ok) {
-    items.push(...extractRssHeadlines(await glRes.value.text(), 'GLOBAL', 2));
+    rawGl.push(
+      ...extractRssHeadlines(await glRes.value.text(), 'GLOBAL', 8).filter((n) =>
+        isMarketRelevantNews(n.title)
+      )
+    );
   }
 
-  // Always translate live RSS headlines into Khmer (Gemini if key set, MyMemory free API fallback)
-  if (items.length > 0) {
+  const candidates = [...rawKh.slice(0, 4), ...rawGl.slice(0, 4)];
+  let finalItems: TelegramNewsEntry[] = [];
+
+  if (candidates.length > 0) {
+    let translatedTitles = candidates.map((x) => x.title);
     try {
-      const translated = await translateHeadlinesToKhmer(
-        items.map((x) => x.title)
+      translatedTitles = await translateHeadlinesToKhmer(
+        candidates.map((x) => x.title)
       );
-      items = items.map((item, idx) => ({
-        ...item,
-        title:
-          typeof translated[idx] === 'string' &&
-          translated[idx].trim().length > 2
-            ? translated[idx].trim()
-            : item.title,
-      }));
     } catch {
-      // keep live RSS headlines if translation network fails
+      // keep raw titles; untranslated English items will be skipped below
     }
+
+    const seen = new Set<string>();
+    const keptKh: TelegramNewsEntry[] = [];
+    const keptGl: TelegramNewsEntry[] = [];
+
+    for (let i = 0; i < candidates.length; i++) {
+      const rawKm = translatedTitles[i];
+      if (typeof rawKm !== 'string' || !hasKhmerLetters(rawKm)) continue;
+      if (!isMarketRelevantNews(candidates[i].title) && !isMarketRelevantNews(rawKm)) {
+        continue;
+      }
+      const summary = summarizeKhmerNewsBullet(rawKm, 115);
+      if (!summary || !hasKhmerLetters(summary)) continue;
+      const dedupeKey = summary.toLowerCase();
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      if (candidates[i].region === 'CAMBODIA' && keptKh.length < 2) {
+        keptKh.push({region: 'CAMBODIA', title: summary});
+      } else if (candidates[i].region === 'GLOBAL' && keptGl.length < 2) {
+        keptGl.push({region: 'GLOBAL', title: summary});
+      }
+    }
+
+    finalItems = [...keptKh, ...keptGl];
   }
 
-  if (items.length > 0) {
-    cachedReportNews = {ts: Date.now(), items};
+  if (finalItems.length > 0) {
+    cachedReportNews = {ts: Date.now(), items: finalItems};
   }
-  return items;
+  return finalItems;
 }
 
 async function fetchForexLive(includeGlobal: boolean) {
@@ -1026,7 +1061,9 @@ async function runAutoCheckCore(options: {
       : null;
 
   const analysisSnap = buildAssetAnalysisSnapshot({
+    acledaBuy: fx.acledaBuy ?? next.acledaBuy ?? prev.acledaBuy ?? null,
     acledaSell: fx.acledaSell ?? next.acledaSell ?? prev.acledaSell ?? null,
+    acledaSellDelta,
     interRate: fx.interRate ?? next.interRate ?? prev.interRate ?? null,
     interSeries: fx.interSeries,
     interOhlc: fx.interOhlc,
@@ -1036,6 +1073,9 @@ async function runAutoCheckCore(options: {
     goldSeries: goldData.goldSeries,
     goldOhlc: goldData.goldOhlc,
     brentChangePct: oil.brentChangePct,
+    khGasoline: oil.khEa92 ?? next.khEa92 ?? prev.khEa92 ?? null,
+    khDiesel: oil.khDiesel ?? next.khDiesel ?? prev.khDiesel ?? null,
+    khFuelAsOf: oil.khAsOf ?? next.mocEffectivePeriod ?? prev.mocEffectivePeriod ?? null,
     nowMs,
   });
 
@@ -1103,14 +1143,19 @@ async function runAutoCheckCore(options: {
       market: {
         session: analysisSnap.session,
         goldOz: goldOz ?? next.goldAnchorOz ?? prev.goldAnchorOz ?? null,
+        goldDelta,
+        goldChangePct,
         acledaBuy: fx.acledaBuy ?? next.acledaBuy ?? prev.acledaBuy ?? null,
         acledaSell: fx.acledaSell ?? next.acledaSell ?? prev.acledaSell ?? null,
+        acledaAsOf: fx.acledaAsOf ?? null,
         nbcRate: fx.nbcRate ?? next.nbcRate ?? prev.nbcRate ?? null,
         interRate: fx.interRate ?? next.interRate ?? prev.interRate ?? null,
         brentOil: oil.brent ?? next.brent ?? prev.brent ?? null,
+        brentChangePct: oil.brentChangePct,
         wtiOil: oil.wti ?? next.wti ?? prev.wti ?? null,
         khGasoline: oil.khEa92 ?? next.khEa92 ?? prev.khEa92 ?? null,
         khDiesel: oil.khDiesel ?? next.khDiesel ?? prev.khDiesel ?? null,
+        khFuelAsOf: oil.khAsOf ?? next.mocEffectivePeriod ?? prev.mocEffectivePeriod ?? null,
         ictSummary,
         headlines: newsItemsForReport.slice(0, 6).map((n) => n.title),
       },

@@ -1,12 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {GoogleGenAI, Type} from '@google/genai';
+import {GoogleGenAI} from '@google/genai';
 import {
   canCallGemini,
   isQuotaExceededError,
   recordGeminiCall,
   recordGeminiQuotaError,
 } from '@/lib/gemini-quota';
+import {
+  PURE_KHMER_SYSTEM_RULE,
+  clipAtSentence,
+  convertKhmerDigitsToAscii,
+  sanitizePureKhmer,
+} from '@/lib/khmer-text';
 import type {TelegramNewsEntry} from '@/lib/telegram-report';
 
 export const HYBRID_AI_LIMITS = {
@@ -278,16 +284,16 @@ export function detectHybridSpecialEvents(params: {
   };
 }
 
-function buildForecastSchema() {
+function buildForecastJsonSchema() {
   return {
-    type: Type.OBJECT,
+    type: 'object',
     properties: {
-      bias: {type: Type.STRING, enum: ['BULLISH', 'BEARISH', 'NEUTRAL']},
-      targetRange: {type: Type.STRING},
-      keySupport: {type: Type.STRING},
-      keyResistance: {type: Type.STRING},
-      confidencePct: {type: Type.INTEGER},
-      rationaleKm: {type: Type.STRING},
+      bias: {type: 'string', enum: ['BULLISH', 'BEARISH', 'NEUTRAL']},
+      targetRange: {type: 'string'},
+      keySupport: {type: 'string'},
+      keyResistance: {type: 'string'},
+      confidencePct: {type: 'integer'},
+      rationaleKm: {type: 'string'},
     },
     required: [
       'bias',
@@ -311,14 +317,19 @@ export async function runHybridDeepAiIfNeeded(params: {
   market: {
     session: string;
     goldOz: number | null;
+    goldDelta?: number | null;
+    goldChangePct?: number | null;
     acledaBuy: number | null;
     acledaSell: number | null;
+    acledaAsOf?: string | null;
     nbcRate: number | null;
     interRate: number | null;
     brentOil: number | null;
+    brentChangePct?: number | null;
     wtiOil: number | null;
     khGasoline: number | null;
     khDiesel: number | null;
+    khFuelAsOf?: string | null;
     ictSummary: string;
     headlines: string[];
   };
@@ -396,11 +407,27 @@ export async function runHybridDeepAiIfNeeded(params: {
       ? Number(((params.market.goldOz / 31.1034768) * 37.5).toFixed(2))
       : null;
 
+  const acledaSpread =
+    params.market.acledaBuy !== null && params.market.acledaSell !== null
+      ? Number((params.market.acledaSell - params.market.acledaBuy).toFixed(0))
+      : null;
+  const acledaVsForexGap =
+    params.market.interRate !== null && params.market.acledaSell !== null
+      ? Number((params.market.interRate - params.market.acledaSell).toFixed(2))
+      : null;
+  const dieselMinusGasoline =
+    params.market.khGasoline !== null && params.market.khDiesel !== null
+      ? Number((params.market.khDiesel - params.market.khGasoline).toFixed(0))
+      : null;
+
   const prompt = `អ្នកជាអ្នកវិភាគហិរញ្ញវត្ថុជាន់ខ្ពស់សម្រាប់ទីផ្សារកម្ពុជា និងអន្តរជាតិ (XAU/USD, USD/KHR ACLEDA/NBC, Brent/WTI & ប្រេង MoC)។
-វិភាគសម្រាប់រយៈពេល ២៤ ម៉ោងខាងមុខ (focusAsset: ${focusAsset}) ផ្អែកលើទិន្នន័យផ្ទាល់ខាងក្រោម (ហាមប្រឌិតតម្លៃខុសឆ្ងាយពីតម្លៃពិត)៖
+វិភាគសម្រាប់រយៈពេល 24 ម៉ោងខាងមុខ (focusAsset: ${focusAsset}) ផ្អែកលើទិន្នន័យផ្ទាល់ខាងក្រោម (ហាមប្រឌិតតម្លៃខុសឆ្ងាយពីតម្លៃពិត)៖
 ${JSON.stringify(
     {
       ...params.market,
+      acledaSpread,
+      acledaVsForexGap,
+      dieselMinusGasoline,
       taelUsd,
       specialEvents: params.special.reasons,
       headlines: params.market.headlines.slice(0, 6),
@@ -408,7 +435,20 @@ ${JSON.stringify(
     null,
     2
   )}
-ឆ្លើយតបជា JSON ខ្លី ច្បាស់លាស់ ជាភាសាខ្មែរ៖ summaryKm (២–៣ ប្រយោគ), overallRiskScore/goldRiskScore/usdRiskScore/oilRiskScore (1–10), signalPaused (true បើហានិភ័យ >= 7 ឬព័ត៌មានធំ), pauseReasonKm, fuelNextRoundForecastKm, actionRecommendationKm, goldForecast, forexForecast, oilForecast (bias, targetRange, keySupport, keyResistance, confidencePct 35–95, rationaleKm ១–២ ប្រយោគខ្លី)។`;
+
+ច្បាប់តឹងរ៉ឹង៖
+- សរសេរជាភាសាខ្មែរសុទ្ធ 100% ងាយយល់ ច្បាស់ៗ និងលម្អិត (ហាមដាច់ខាតកុំលាយភាសាថៃ ឡាវ ចិន ឬអក្សរបរទេសផ្សេងៗ)។
+- ប្រើលេខអារ៉ាប់ (0-9) គ្រប់ទីកន្លែង (ឧ. 4,081 / 4,096, $3,561.23, -2.54%) កុំលាយលេខខ្មែរ។
+- បើ brentChangePct ឬ goldChangePct ជាលេខអវិជ្ជមាន (-) ត្រូវពន្យល់ឱ្យត្រូវតាមការធ្លាក់ចុះពិត កុំសរសេរផ្ទុយថា "ងើបឡើង"។
+- ឆ្លើយតបជា JSON៖
+  • summaryKm (3–4 ប្រយោគលម្អិត ពន្យល់ស្ថានភាពទីផ្សារទាំង 3 យ៉ាងច្បាស់៖ មាស, អត្រា ACLEDA & Forex, និងប្រេងក្នុងស្រុក MoC + ពិភពលោក)
+  • overallRiskScore / goldRiskScore / usdRiskScore / oilRiskScore (1–10)
+  • signalPaused (true បើហានិភ័យ >= 7 ឬព័ត៌មានធំ), pauseReasonKm (ពន្យល់ច្បាស់ 1–2 ប្រយោគ)
+  • fuelNextRoundForecastKm (ពន្យល់ច្បាស់ 2–3 ប្រយោគ ពីតម្លៃប្រេងក្នុងស្រុកកម្ពុជា EA92 & ម៉ាស៊ូត MoC បច្ចុប្បន្ន, គម្លាតម៉ាស៊ូត-សាំង, និងឥទ្ធិពល Brent/WTI + USD/KHR លើតម្លៃ MoC ជុំបន្ទាប់ ថ្ងៃទី 1/11/21)
+  • actionRecommendationKm (អនុសាសន៍ជាក់ស្តែង ច្បាស់ៗ ងាយអនុវត្ត 2–3 ប្រយោគ៖ ទំហំ Lot, SL/Break-even, ចំណុចរង់ចាំ FVG និងការប្តូរប្រាក់ ACLEDA)
+  • forexForecast.rationaleKm (ត្រូវតែវិភាគទាំងអត្រាធនាគារអេស៊ីលីដា ACLEDA ទិញ/លក់, គម្លាតទិញ-លក់ (Spread), គម្លាត ACLEDA ធៀប Forex អន្តរជាតិ និងការណែនាំសម្រាប់អ្នកចង់ប្តូរ USD↔KHR នៅធនាគារ!)
+  • oilForecast.rationaleKm (ត្រូវតែវិភាគទាំងតម្លៃប្រេងក្នុងស្រុកកម្ពុជា EA92 & ម៉ាស៊ូត ពី MoC, គម្លាតម៉ាស៊ូត-សាំង, និងឥទ្ធិពល Brent/WTI % ប្រែប្រួលពិត!)
+  • goldForecast.rationaleKm (ពន្យល់លម្អិត 2 ប្រយោគច្បាស់ៗពីមូលហេតុ និងកម្រិតតម្លៃសំខាន់)។`;
 
   try {
     const ai = new GoogleGenAI({
@@ -416,28 +456,31 @@ ${JSON.stringify(
       httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
     });
     recordGeminiCall('ai_analysis');
-    const resp = await ai.models.generateContent({
-      model: 'gemini-3.5-flash-lite',
-      contents: prompt,
-      config: {
-        systemInstruction:
-          'You are a senior institutional financial analyst for Cambodia and global markets. Respond strictly in valid JSON grounded solely in the live prices provided.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: prompt,
+      system_instruction: PURE_KHMER_SYSTEM_RULE,
+      generation_config: {
+        thinking_level: 'minimal',
+      },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
           properties: {
-            summaryKm: {type: Type.STRING},
-            goldRiskScore: {type: Type.INTEGER},
-            usdRiskScore: {type: Type.INTEGER},
-            oilRiskScore: {type: Type.INTEGER},
-            overallRiskScore: {type: Type.INTEGER},
-            signalPaused: {type: Type.BOOLEAN},
-            pauseReasonKm: {type: Type.STRING},
-            fuelNextRoundForecastKm: {type: Type.STRING},
-            actionRecommendationKm: {type: Type.STRING},
-            goldForecast: buildForecastSchema(),
-            forexForecast: buildForecastSchema(),
-            oilForecast: buildForecastSchema(),
+            summaryKm: {type: 'string'},
+            goldRiskScore: {type: 'integer'},
+            usdRiskScore: {type: 'integer'},
+            oilRiskScore: {type: 'integer'},
+            overallRiskScore: {type: 'integer'},
+            signalPaused: {type: 'boolean'},
+            pauseReasonKm: {type: 'string'},
+            fuelNextRoundForecastKm: {type: 'string'},
+            actionRecommendationKm: {type: 'string'},
+            goldForecast: buildForecastJsonSchema(),
+            forexForecast: buildForecastJsonSchema(),
+            oilForecast: buildForecastJsonSchema(),
           },
           required: [
             'summaryKm',
@@ -455,9 +498,10 @@ ${JSON.stringify(
           ],
         },
       },
+      store: false,
     });
 
-    const rawText = (resp.text ?? '').trim();
+    const rawText = (interaction.output_text ?? '').trim();
     if (!rawText) return {updated: false, focusAsset, chargeAssets};
     const parsed = JSON.parse(rawText) as Record<string, unknown>;
     const at = formatIctShortTime(nowMs);
@@ -470,20 +514,20 @@ ${JSON.stringify(
       const r = raw as Record<string, unknown>;
       return {
         bias: normalizeBias(r.bias),
-        targetRange: String(r.targetRange || '--'),
-        keySupport: String(r.keySupport || '--'),
-        keyResistance: String(r.keyResistance || '--'),
+        targetRange: convertKhmerDigitsToAscii(sanitizePureKhmer(r.targetRange || '--')) || '--',
+        keySupport: convertKhmerDigitsToAscii(sanitizePureKhmer(r.keySupport || '--')) || '--',
+        keyResistance: convertKhmerDigitsToAscii(sanitizePureKhmer(r.keyResistance || '--')) || '--',
         confidencePct: clampInt(r.confidencePct, 25, 95, 60),
         riskScore: clampInt(riskRaw, 1, 10, 5),
-        rationaleKm: clip(r.rationaleKm, 180),
+        rationaleKm: clipAtSentence(r.rationaleKm, 600),
         at,
       };
     };
 
-    st.summaryKm = clip(parsed.summaryKm, 260);
-    st.actionKm = clip(parsed.actionRecommendationKm, 180);
+    st.summaryKm = clipAtSentence(parsed.summaryKm, 1100);
+    st.actionKm = clipAtSentence(parsed.actionRecommendationKm, 600);
     st.signalPaused = Boolean(parsed.signalPaused);
-    st.pauseReasonKm = clip(parsed.pauseReasonKm, 150);
+    st.pauseReasonKm = clipAtSentence(parsed.pauseReasonKm, 360);
     st.overallRiskScore = clampInt(parsed.overallRiskScore, 1, 10, 5);
 
     if (chargeAssets.includes('FOREX')) {
@@ -500,7 +544,7 @@ ${JSON.stringify(
       st.fuelCount += 1;
       st.lastFuelAt = nowMs;
       st.fuel = parseFc(parsed.oilForecast, parsed.oilRiskScore);
-      st.fuelNextRoundKm = clip(parsed.fuelNextRoundForecastKm, 200);
+      st.fuelNextRoundKm = clipAtSentence(parsed.fuelNextRoundForecastKm, 600);
     }
 
     if (params.special.newsHash) {
