@@ -315,8 +315,8 @@ async function fetchForexLive(includeGlobal: boolean) {
   };
 
   const tasks = [
-    fetchWithTimeout('https://www.acledabank.com.kh/kh/eng/ps_cmforeignexchange'),
-    fetchWithTimeout('https://www.nbc.gov.kh/english/economic_research/exchange_rate.php'),
+    fetchWithTimeout('https://www.acledabank.com.kh/kh/eng/ps_cmforeignexchange', {headers: {'Accept-Language': 'en-US,en;q=0.9,km;q=0.8'}}, 8500),
+    fetchWithTimeout('https://www.nbc.gov.kh/english/economic_research/exchange_rate.php', {}, 6500),
     ...(includeGlobal
       ? [
           fetchWithTimeout('https://query1.finance.yahoo.com/v8/finance/chart/KHR=X?interval=1h&range=5d'),
@@ -364,8 +364,8 @@ async function fetchForexLive(includeGlobal: boolean) {
     try {
       const retryResp = await fetchWithTimeout(
         'https://www.acledabank.com.kh/kh/khm/ps_cmforeignexchange',
-        {},
-        7500
+        {headers: {'Accept-Language': 'km,en;q=0.8'}},
+        9000
       );
       if (retryResp.ok) {
         parseAcledaHtml(await retryResp.text());
@@ -501,6 +501,7 @@ async function fetchGoldLive(): Promise<{
 
 async function fetchMocFuel(prevState: AutoCheckState) {
   const verified = await fetchVerifiedMocFuelPrices({
+    seedCacheVersion: prevState.mocCacheVersion ?? null,
     seedAnnouncementUrl: prevState.mocAnnouncementUrl,
     seedEffectivePeriod: prevState.mocEffectivePeriod,
     seedEa92: prevState.khEa92,
@@ -512,8 +513,10 @@ async function fetchMocFuel(prevState: AutoCheckState) {
     ea92: verified.gasolineEa92,
     ea95: verified.gasolineEa95,
     ea95Verified: verified.ea95Verified,
+    verifiedByUsdFormula: verified.verifiedByUsdFormula,
     diesel: verified.diesel,
     announcementUrl: verified.announcementUrl,
+    cacheVersion: verified.cacheVersion,
     asOf: verified.effectivePeriod,
     source: verified.source,
   };
@@ -548,6 +551,8 @@ async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) 
     khEa92: number | null;
     khEa95: number | null;
     ea95Verified: boolean;
+    verifiedByUsdFormula: boolean;
+    cacheVersion: number | null;
     khDiesel: number | null;
     khSource: string | null;
     khAsOf: string | null;
@@ -559,6 +564,8 @@ async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) 
     khEa92: null,
     khEa95: null,
     ea95Verified: false,
+    verifiedByUsdFormula: false,
+    cacheVersion: null,
     khDiesel: null,
     khSource: null,
     khAsOf: null,
@@ -600,6 +607,8 @@ async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) 
     out.khEa92 = mocRes.value.ea92;
     out.khEa95 = mocRes.value.ea95;
     out.ea95Verified = mocRes.value.ea95Verified;
+    out.verifiedByUsdFormula = mocRes.value.verifiedByUsdFormula;
+    out.cacheVersion = mocRes.value.cacheVersion;
     out.khDiesel = mocRes.value.diesel;
     out.khSource = mocRes.value.source;
     out.khAsOf = mocRes.value.asOf;
@@ -782,6 +791,7 @@ async function runAutoCheckCore(options: {
     if (oil.khDiesel !== null) next.khDiesel = oil.khDiesel;
     if (oil.mocAnnouncementUrl) next.mocAnnouncementUrl = oil.mocAnnouncementUrl;
     if (oil.khAsOf) next.mocEffectivePeriod = oil.khAsOf;
+    if (oil.cacheVersion) next.mocCacheVersion = oil.cacheVersion;
     next.initialized = true;
     next.updatedAt = formatIctNow();
 
@@ -919,32 +929,53 @@ async function runAutoCheckCore(options: {
     }
 
     const khFuelStep = store.khFuelStepKhr || KH_FUEL_MIN_CHANGE_KHR;
+    const sameMocAnnouncement = Boolean(
+      oil.mocAnnouncementUrl &&
+        prev.mocAnnouncementUrl &&
+        oil.mocAnnouncementUrl === prev.mocAnnouncementUrl
+    );
+    const isCacheVersionUpgrade =
+      sameMocAnnouncement &&
+      typeof oil.cacheVersion === 'number' &&
+      oil.cacheVersion > (prev.mocCacheVersion ?? 0);
+    // Only alert on Cambodia MoC retail fuel changes when MoC actually publishes a NEW
+    // announcement URL (prevents noisy OCR bounce like 4300 -> 4100 -> 4300 on the same notice).
+    // When cacheVersion upgrades (e.g. switching to gemini-helium OCR v5), silently refresh baseline.
+    const canAlertKhFuel = !sameMocAnnouncement && !isCacheVersionUpgrade;
+
     if (oil.khEa92 !== null) {
-      if (typeof prev.khEa92 !== 'number') {
+      if (typeof prev.khEa92 !== 'number' || isCacheVersionUpgrade) {
         next.khEa92 = oil.khEa92;
-      } else if (isDiff(oil.khEa92, prev.khEa92, khFuelStep)) {
+      } else if (canAlertKhFuel && isDiff(oil.khEa92, prev.khEa92, khFuelStep)) {
         oilDiffs.push(`សាំង EA92: ${fmtDelta(prev.khEa92, oil.khEa92, 0, '៛')}`);
         next.khEa92 = oil.khEa92;
+      } else if (sameMocAnnouncement) {
+        next.khEa92 = prev.khEa92;
       }
     }
     if (oil.khEa95 !== null) {
-      if (typeof prev.khEa95 !== 'number') {
+      if (typeof prev.khEa95 !== 'number' || isCacheVersionUpgrade) {
         next.khEa95 = oil.khEa95;
-      } else if (isDiff(oil.khEa95, prev.khEa95, khFuelStep)) {
+      } else if (canAlertKhFuel && isDiff(oil.khEa95, prev.khEa95, khFuelStep)) {
         oilDiffs.push(`សាំង EA95: ${fmtDelta(prev.khEa95, oil.khEa95, 0, '៛')}`);
         next.khEa95 = oil.khEa95;
+      } else if (sameMocAnnouncement) {
+        next.khEa95 = prev.khEa95;
       }
     }
     if (oil.khDiesel !== null) {
-      if (typeof prev.khDiesel !== 'number') {
+      if (typeof prev.khDiesel !== 'number' || isCacheVersionUpgrade) {
         next.khDiesel = oil.khDiesel;
-      } else if (isDiff(oil.khDiesel, prev.khDiesel, khFuelStep)) {
+      } else if (canAlertKhFuel && isDiff(oil.khDiesel, prev.khDiesel, khFuelStep)) {
         oilDiffs.push(`ម៉ាស៊ូត: ${fmtDelta(prev.khDiesel, oil.khDiesel, 0, '៛')}`);
         next.khDiesel = oil.khDiesel;
+      } else if (sameMocAnnouncement) {
+        next.khDiesel = prev.khDiesel;
       }
     }
     if (oil.mocAnnouncementUrl) next.mocAnnouncementUrl = oil.mocAnnouncementUrl;
     if (oil.khAsOf) next.mocEffectivePeriod = oil.khAsOf;
+    if (oil.cacheVersion) next.mocCacheVersion = oil.cacheVersion;
 
     if (oilDiffs.length > 0) {
       if (isOilExtreme) {

@@ -39,6 +39,7 @@ export interface AutoCheckState {
   khDiesel?: number;
   mocAnnouncementUrl?: string;
   mocEffectivePeriod?: string;
+  mocCacheVersion?: number;
   acledaAsOf?: string;
   updatedAt?: string;
 }
