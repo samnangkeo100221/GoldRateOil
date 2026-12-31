@@ -4,6 +4,7 @@ import {
   forecastSeries,
   OHLCPoint,
 } from '@/lib/indicators';
+import type {HybridAiDisplaySnapshot} from '@/lib/hybrid-ai-state';
 
 export type TelegramAssetKey = 'forex' | 'gold' | 'fuel';
 
@@ -48,6 +49,23 @@ export interface TelegramReportInput {
   urgency?: 'NORMAL' | 'HIGH' | 'EXTREME';
   volatilityBadge?: string | null;
   nowMs?: number;
+  // Per-section metadata (date, time & verified source)
+  acledaAsOf?: string | null;
+  interRateSource?: string | null;
+  interRateUpdatedAt?: string | null;
+  goldSource?: string | null;
+  goldUpdatedAt?: string | null;
+  khGasolineSuper?: number | null;
+  ea95Verified?: boolean;
+  khFuelAsOf?: string | null;
+  khFuelSource?: string | null;
+  mocAnnouncementUrl?: string | null;
+  oilGlobalSource?: string | null;
+  oilGlobalUpdatedAt?: string | null;
+  // Optional Hybrid Deep AI snapshot (FX<=10/d, Gold<=20/d, Fuel<=1/d)
+  hybridAi?: HybridAiDisplaySnapshot | null;
+  aiFreshlyUpdated?: boolean;
+  specialReasons?: string[];
 }
 
 export interface TelegramPriceFluctuationInput {
@@ -108,6 +126,61 @@ function mdCode(text: string): string {
 export function formatIctReportTimestamp(nowMs = Date.now()): string {
   const d = new Date(nowMs + 7 * 3600 * 1000);
   return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}  ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())} ICT`;
+}
+
+function formatIctShortDisplay(nowMs = Date.now()): string {
+  const d = new Date(nowMs + 7 * 3600 * 1000);
+  let h = d.getUTCHours();
+  const ap = h >= 12 ? 'pm' : 'am';
+  h = h % 12 || 12;
+  return `${pad2(d.getUTCDate())}-${pad2(d.getUTCMonth() + 1)}-${d.getUTCFullYear()}, ${h}:${pad2(d.getUTCMinutes())}${ap}`;
+}
+
+function formatAcledaDisplay(raw: string | null | undefined, fallback: string): string {
+  if (!raw || !raw.trim()) return fallback;
+  const s = raw.trim();
+  const months: Record<string, string> = {
+    january: '01', february: '02', march: '03', april: '04',
+    may: '05', june: '06', july: '07', august: '08',
+    september: '09', october: '10', november: '11', december: '12',
+  };
+  const m = s.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})\s+(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (m && months[m[1].toLowerCase()]) {
+    return `${pad2(Number(m[2]))}-${months[m[1].toLowerCase()]}-${m[3]}, ${m[4]}:${m[5]}${m[6].toLowerCase()}`;
+  }
+  return s;
+}
+
+function formatMocPeriodDisplay(raw: string | null | undefined): string {
+  if (!raw || !raw.trim()) return '';
+  const khMap: Record<string, string> = {
+    '០': '0', '១': '1', '២': '2', '៣': '3', '៤': '4',
+    '៥': '5', '៦': '6', '៧': '7', '៨': '8', '៩': '9',
+  };
+  const s = raw.trim().replace(/[០-៩]/g, (c) => khMap[c] ?? c);
+  const khMonths: Record<string, string> = {
+    'មករា': '01', 'កុម្ភៈ': '02', 'មីនា': '03', 'មេសា': '04',
+    'ឧសភា': '05', 'មិថុនា': '06', 'កក្កដា': '07', 'សីហា': '08',
+    'កញ្ញា': '09', 'តុលា': '10', 'វិច្ឆិកា': '11', 'ធ្នូ': '12',
+  };
+  const re = /ថ្ងៃទី\s*(\d{1,2})\s*ខែ\s*([^\s\d]+)\s*ឆ្នាំ\s*(\d{4})/g;
+  const dates: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(s)) !== null) {
+    const mm = khMonths[match[2]];
+    if (mm) dates.push(`${pad2(Number(match[1]))}-${mm}-${match[3]}`);
+  }
+  if (dates.length >= 2) return `${dates[0]} ដល់ ${dates[1]}`;
+  if (dates.length === 1) return dates[0];
+  return s;
+}
+
+function shortGoldSourceLabel(raw: string | null | undefined): string {
+  if (!raw) return 'gold-api.com XAU (Forex)';
+  if (raw.includes('gold-api.com')) return 'gold-api.com XAU (Forex)';
+  if (raw.includes('Binance')) return 'Binance PAXGUSDT';
+  if (raw.includes('Yahoo')) return 'Yahoo Finance GC=F';
+  return raw;
 }
 
 export function getIctSessionLabel(nowMs = Date.now()): string {
@@ -438,6 +511,174 @@ function resolveReportMetrics(input: TelegramReportInput) {
   };
 }
 
+export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'EXTREME';
+
+function computeRiskAssessment(params: {
+  rsi: number | null;
+  absPct: number | null;
+  extremePct: number;
+  highPct: number;
+  mediumPct: number;
+  overboughtReason?: string;
+}): {level: RiskLevel; label: string; note: string} {
+  const rsi = typeof params.rsi === 'number' && Number.isFinite(params.rsi) ? params.rsi : null;
+  const pct = typeof params.absPct === 'number' && Number.isFinite(params.absPct) ? Math.abs(params.absPct) : null;
+
+  if ((pct !== null && pct >= params.extremePct) || (rsi !== null && (rsi >= 80 || rsi <= 20))) {
+    return {
+      level: 'EXTREME',
+      label: '🔴 ខ្ពស់ខ្លាំង',
+      note:
+        rsi !== null && rsi >= 80
+          ? 'RSI តំបន់ទិញជ្រុលខ្លាំង (OB) — ប្រយ័ត្នការធ្លាក់កែតម្រូវ'
+          : rsi !== null && rsi <= 20
+            ? 'RSI តំបន់លក់ជ្រុលខ្លាំង (OS) — ប្រយ័ត្នការស្ទុះងើបវិញ'
+            : `ប្រែប្រួលខ្លាំង (${pct!.toFixed(2)}%)`,
+    };
+  }
+  if ((pct !== null && pct >= params.highPct) || (rsi !== null && (rsi >= 70 || rsi <= 30))) {
+    return {
+      level: 'HIGH',
+      label: '🟠 ខ្ពស់',
+      note:
+        rsi !== null && rsi >= 70
+          ? 'RSI ជិត/លើសតំបន់ទិញជ្រុល (≥70)'
+          : rsi !== null && rsi <= 30
+            ? 'RSI ជិត/ក្រោមតំបន់លក់ជ្រុល (≤30)'
+            : `ប្រែប្រួលធំ (${pct!.toFixed(2)}%)`,
+    };
+  }
+  if ((pct !== null && pct >= params.mediumPct) || (rsi !== null && (rsi >= 62 || rsi <= 38))) {
+    return {
+      level: 'MEDIUM',
+      label: '🟡 មធ្យម',
+      note: params.overboughtReason || 'ទីផ្សារមានចលនាមធ្យម — គួររង់ចាំការបញ្ជាក់',
+    };
+  }
+  return {
+    level: 'LOW',
+    label: '🟢 ទាប',
+    note: 'ទីផ្សារមានស្ថិរភាព',
+  };
+}
+
+/**
+ * Structured real-time technical & risk analysis snapshot per asset
+ * (pure math from live series — zero AI quota, zero synthetic values).
+ */
+export function buildAssetAnalysisSnapshot(input: {
+  acledaSell: number | null;
+  interRate: number | null;
+  interSeries?: number[];
+  interOhlc?: OHLCPoint[];
+  goldOz: number | null;
+  goldDelta?: number | null;
+  goldChangePct?: number | null;
+  goldSeries?: number[];
+  goldOhlc?: OHLCPoint[];
+  brentChangePct?: number | null;
+  nowMs?: number;
+}) {
+  const nowMs = input.nowMs ?? Date.now();
+  const session = getIctSessionLabel(nowMs);
+
+  const fxChange = deriveSeriesChange(input.interRate, input.interSeries);
+  const fxStats = computeSeriesForecast(input.interSeries, input.interOhlc, 0, session);
+  const fxGap =
+    input.interRate !== null && input.acledaSell !== null
+      ? Number((input.interRate - input.acledaSell).toFixed(2))
+      : null;
+  const fxAction =
+    fxStats.ictSig === 'BUY' && fxStats.trend === 'UP'
+      ? '🟢📈 ឱកាសទិញ USD'
+      : fxStats.ictSig === 'SELL' && fxStats.trend === 'DOWN'
+        ? '🔴📉 ឱកាសលក់ USD'
+        : '⚖️ រង់ចាំមើលសិន';
+  const fxRisk = computeRiskAssessment({
+    rsi: fxStats.rsi,
+    absPct: fxChange.pct,
+    extremePct: 1.5,
+    highPct: 0.8,
+    mediumPct: 0.35,
+  });
+
+  const goldChange = deriveSeriesChange(input.goldOz, input.goldSeries);
+  const goldPct = input.goldChangePct ?? goldChange.pct;
+  const goldStats = computeSeriesForecast(input.goldSeries, input.goldOhlc, 2, session);
+  const goldPlanLabel =
+    goldStats.ictSig === 'BUY' && goldStats.trend === 'UP'
+      ? '🟢📈 ផែនការទិញ'
+      : goldStats.ictSig === 'SELL' && goldStats.trend === 'DOWN'
+        ? '🔴📉 ផែនការលក់'
+        : '⚖️ ដើរទន្ទឹម';
+  const goldRisk = computeRiskAssessment({
+    rsi: goldStats.rsi,
+    absPct: goldPct,
+    extremePct: 2.0,
+    highPct: 1.0,
+    mediumPct: 0.4,
+  });
+
+  const brentPct =
+    typeof input.brentChangePct === 'number' && Number.isFinite(input.brentChangePct)
+      ? input.brentChangePct
+      : null;
+  const fuelRisk = computeRiskAssessment({
+    rsi: null,
+    absPct: brentPct,
+    extremePct: 3.0,
+    highPct: 1.5,
+    mediumPct: 0.6,
+    overboughtReason: 'ប្រេងពិភពលោកប្រែប្រួល — តាមដានសេចក្តីប្រកាស MoC ជុំបន្ទាប់',
+  });
+
+  return {
+    session,
+    forex: {
+      gap: fxGap,
+      changePct: fxChange.pct,
+      rsi: fxStats.rsi !== null ? Number(fxStats.rsi.toFixed(1)) : null,
+      rsiBar: buildRsiBar(fxStats.rsi),
+      forecastLabel: fxStats.forecastLabel,
+      forecastConf: fxStats.forecastConf,
+      trend: fxStats.trend,
+      targetRate: fxStats.next !== null ? Number(fxStats.next.toFixed(2)) : null,
+      ictSig: fxStats.ictSig,
+      ictLine: fxStats.ictLine,
+      action: fxAction,
+      riskLevel: fxRisk.level,
+      riskLabel: fxRisk.label,
+      riskNote: fxRisk.note,
+    },
+    gold: {
+      changePct: goldPct !== null ? Number(goldPct.toFixed(2)) : null,
+      delta: input.goldDelta ?? goldChange.delta,
+      rsi: goldStats.rsi !== null ? Number(goldStats.rsi.toFixed(1)) : null,
+      rsiBar: buildRsiBar(goldStats.rsi),
+      forecastLabel: goldStats.forecastLabel,
+      forecastConf: goldStats.forecastConf,
+      trend: goldStats.trend,
+      targetPrice: goldStats.next !== null ? Number(goldStats.next.toFixed(2)) : null,
+      ictSig: goldStats.ictSig,
+      ictLine: goldStats.ictLine,
+      planLabel: goldPlanLabel,
+      riskLevel: goldRisk.level,
+      riskLabel: goldRisk.label,
+      riskNote: goldRisk.note,
+    },
+    fuel: {
+      brentChangePct: brentPct !== null ? Number(brentPct.toFixed(2)) : null,
+      forecastLabel: getOilForecastLabel(brentPct),
+      riskLevel: fuelRisk.level,
+      riskLabel: fuelRisk.label,
+      riskNote:
+        fuelRisk.level === 'EXTREME' || fuelRisk.level === 'HIGH'
+          ? 'ប្រេងពិភពលោកប្រែប្រួលខ្លាំង — អាចប៉ះពាល់តម្លៃ MoC ជុំបន្ទាប់'
+          : fuelRisk.note,
+    },
+  };
+}
+
 /**
  * Exact box-card plain text format:
  * - Updated asset(s) appear at the TOP as full detailed card(s)
@@ -476,23 +717,60 @@ export function buildTelegramReportV10(input: TelegramReportInput): string {
       : '--';
 
   const updatedTag = m.isPartialUpdate ? '  ✨ [អាប់ដេតថ្មី]' : '';
+  const shortNow = formatIctShortDisplay(input.nowMs);
+  const acledaTimeStr = formatAcledaDisplay(input.acledaAsOf, shortNow);
+  const interTimeStr = input.interRateUpdatedAt || shortNow;
+  const interSrcStr = input.interRateSource || 'Yahoo Finance KHR=X';
+  const goldTimeStr = input.goldUpdatedAt || shortNow;
+  const goldSrcStr = shortGoldSourceLabel(input.goldSource);
+  const mocTimeStr = formatMocPeriodDisplay(input.khFuelAsOf);
+  const mocSrcStr = input.khFuelSource || 'ក្រសួងពាណិជ្ជកម្ម (MOC)';
+  const oilGlobalTimeStr = input.oilGlobalUpdatedAt || shortNow;
+  const oilGlobalSrcStr = input.oilGlobalSource || 'Yahoo Finance BZ=F / CL=F';
+  const riskSnap = buildAssetAnalysisSnapshot({
+    acledaSell: input.acledaSell,
+    interRate: input.interRate,
+    interSeries: input.interSeries,
+    interOhlc: input.interOhlc,
+    goldOz: input.goldOz,
+    goldDelta: m.goldDelta,
+    goldChangePct: m.goldPct,
+    goldSeries: input.goldSeries,
+    goldOhlc: input.goldOhlc,
+    brentChangePct: input.brentChangePct,
+    nowMs: input.nowMs,
+  });
+  const hy = input.hybridAi || null;
+  const ea95Text =
+    input.ea95Verified && typeof input.khGasolineSuper === 'number'
+      ? `${fmtIntComma(input.khGasolineSuper)} ៛/L`
+      : 'មិនមានក្នុងសេចក្តីប្រកាស MoC';
 
   const buildDetailedPlainCard = (asset: TelegramAssetKey): string[] => {
     if (asset === 'forex') {
       const fxLines = [
         `┏━━ 💵 អត្រាប្តូរប្រាក់ USD/KHR${updatedTag}`,
         `┃ 🏦 ACLEDA BANK : ${acledaStr}`,
+        `┃    🕒 ${acledaTimeStr} · ធនាគារ ACLEDA`,
       ];
       if (hasMarketRate) {
         fxLines.push(`┃ 🏪 ផ្សារក្រៅផ្លូវការ : ${marketStr}`);
       }
       fxLines.push(
         `┃ 🌍 Forex អន្តរជាតិ : ${interStr}`,
-        `┃ 🔮 ព្យាករណ៍ : ${m.fxStats.forecastLabel} (${m.fxStats.forecastConf}%)`,
+        `┃    🕒 ${interTimeStr} · ${interSrcStr}`,
+        `┃ 🔮 Math ព្យាករណ៍ : ${m.fxStats.forecastLabel} (${m.fxStats.forecastConf}%)`,
+        `┃ ⚠️ Math ហានិភ័យ : ${riskSnap.forex.riskLabel} — ${riskSnap.forex.riskNote}`,
         `┃ 📶 RSI : ${buildRsiBar(m.fxStats.rsi)}`,
-        `┃ 🧠 ICT : ${m.fxStats.ictLine}`,
-        `┗━━ 📢 ណែនាំ : ${m.fxAction}`
+        `┃ 🧠 ICT : ${m.fxStats.ictLine}`
       );
+      if (hy?.fx) {
+        fxLines.push(
+          `┃ 🤖 AI (${hy.fx.at}) : ${hy.fx.bias} · គោលដៅ ${hy.fx.targetRange} · Risk ${hy.fx.riskScore}/10`
+        );
+        if (hy.fx.rationaleKm) fxLines.push(`┃    ↳ ${hy.fx.rationaleKm}`);
+      }
+      fxLines.push(`┗━━ 📢 ណែនាំ : ${m.fxAction}`);
       return fxLines;
     }
     if (asset === 'gold') {
@@ -500,23 +778,50 @@ export function buildTelegramReportV10(input: TelegramReportInput): string {
         `┏━━ 🥇 តម្លៃមាស & ICT XAU/USD${updatedTag}`,
         `┃ 💰 អន្តរជាតិ : ${input.goldOz !== null ? `$${fmtMoney(input.goldOz, 2)} / oz` : '--'}${m.goldTrendBadge ? `  ${m.goldTrendBadge}` : ''}`,
         `┃ 🏆 តម្លៃខ្មែរ : ${m.taelPrice !== null ? `$${fmtMoney(m.taelPrice, 2)} / តម្លឹង` : '--'} | ${m.chiPrice !== null ? `$${fmtMoney(m.chiPrice, 2)} / ជី` : '--'}`,
-        `┃ 🔮 ព្យាករណ៍ : ${m.goldStats.forecastLabel} (${m.goldStats.forecastConf}%)`,
+        `┃    🕒 មាសអាប់ដេតចុងក្រោយ : ${goldTimeStr} · ${goldSrcStr}`,
+        `┃ 🔮 Math ព្យាករណ៍ : ${m.goldStats.forecastLabel} (${m.goldStats.forecastConf}%)`,
+        `┃ ⚠️ Math ហានិភ័យ : ${riskSnap.gold.riskLabel} — ${riskSnap.gold.riskNote}`,
         `┃ 📶 RSI : ${buildRsiBar(m.goldStats.rsi)}`,
         `┃ 🧠 ICT : ${m.goldStats.ictLine}`,
-        `┗━━ 👉 ផែនការ : ${m.goldPlanLabel}${m.goldStats.next !== null ? ` (ប៉ាន់ស្មាន: $${m.goldStats.next.toFixed(2)})` : ''}`,
       ];
+      if (hy?.gold) {
+        goldLines.push(
+          `┃ 🤖 AI (${hy.gold.at}) : ${hy.gold.bias} · គោលដៅ ${hy.gold.targetRange} · Risk ${hy.gold.riskScore}/10`
+        );
+        if (hy.gold.rationaleKm) goldLines.push(`┃    ↳ ${hy.gold.rationaleKm}`);
+      }
+      goldLines.push(
+        `┗━━ 👉 ផែនការ : ${m.goldPlanLabel}${m.goldStats.next !== null ? ` (ប៉ាន់ស្មាន: $${m.goldStats.next.toFixed(2)})` : ''}`
+      );
       return goldLines;
     }
-    return [
+    const fuelLines = [
       `┏━━ ⛽ តម្លៃសាំង & ម៉ាស៊ូត${updatedTag}`,
-      `┃ 🇰🇭 កម្ពុជា : សាំង ${khGasStr} | ម៉ាស៊ូត ${khDieStr}`,
-      `┃ 🏢 ស្ថានីយ : TotalEnergies · Caltex · Tela (MoC)`,
+      `┃ 🏢 ស្ថានីយ : TotalEnergies · Caltex · Tela (ពិដាន MoC)`,
+      `┃ 🟢 សាំង EA92 : ${khGasStr}`,
+      `┃ 🔵 សាំង EA95 : ${ea95Text}`,
+      `┃ 🟡 ម៉ាស៊ូត : ${khDieStr}`,
+      `┃    🕒 ប្រេងអាប់ដេតចុងក្រោយ : ${mocTimeStr || 'មិនទាន់មានកាលបរិច្ឆេទ'} · ${mocSrcStr}`,
       `┃ 🛢️ អន្តរជាតិ : Brent ${brentStr} | WTI ${wtiStr}`,
-      `┗━━ 🔮 ព្យាករណ៍ : ${getOilForecastLabel(input.brentChangePct)}`,
+      `┃    🕒 ប្រេងពិភពលោកអាប់ដេត : ${oilGlobalTimeStr} · ${oilGlobalSrcStr}`,
+      `┃ 🔮 Math ព្យាករណ៍ : ${getOilForecastLabel(input.brentChangePct)}`,
+      `┃ ⚠️ Math ហានិភ័យ : ${riskSnap.fuel.riskLabel} — ${riskSnap.fuel.riskNote}`,
     ];
+    if (hy?.fuel) {
+      fuelLines.push(
+        `┃ 🤖 AI (${hy.fuel.at}) : ${hy.fuel.bias} · ${hy.fuel.targetRange} · Risk ${hy.fuel.riskScore}/10`
+      );
+      if (hy.fuelNextRoundKm) fuelLines.push(`┃    ↳ ${hy.fuelNextRoundKm}`);
+    }
+    if (input.mocAnnouncementUrl) {
+      fuelLines.push(`┗━━ 🔗 ${input.mocAnnouncementUrl}`);
+    } else {
+      fuelLines.push(`┗━━━━━━━━━━━━━━━━━━━━`);
+    }
+    return fuelLines;
   };
 
-  const buildSummaryPlainLine = (asset: TelegramAssetKey): string => {
+  const buildSummaryPlainLine = (asset: TelegramAssetKey): string[] => {
     if (asset === 'forex') {
       const ac =
         input.acledaBuy !== null && input.acledaSell !== null
@@ -524,12 +829,18 @@ export function buildTelegramReportV10(input: TelegramReportInput): string {
           : '--';
       const inter =
         input.interRate !== null ? `${fmtMoney(input.interRate, 2)}៛` : '--';
-      return `💵 USD/KHR : ACLEDA ${ac} | Forex ${inter} (${m.fxAction})`;
+      return [
+        `💵 USD/KHR : ACLEDA ${ac} | Forex ${inter} (${riskSnap.forex.riskLabel})`,
+        `   🕒 ${interTimeStr} · ${interSrcStr}`,
+      ];
     }
     if (asset === 'gold') {
       const oz = input.goldOz !== null ? `$${fmtMoney(input.goldOz, 2)}/oz` : '--';
       const tael = m.taelPrice !== null ? `$${fmtMoney(m.taelPrice, 2)}/តម្លឹង` : '--';
-      return `🥇 មាស : ${oz} | ${tael} (${m.goldPlanLabel})`;
+      return [
+        `🥇 មាស : ${oz} | ${tael} (${m.goldPlanLabel} · ${riskSnap.gold.riskLabel})`,
+        `   🕒 ${goldTimeStr} · ${goldSrcStr}`,
+      ];
     }
     const g = input.khGasoline !== null ? `${fmtIntComma(input.khGasoline)}៛` : '--';
     const d = input.khDiesel !== null ? `${fmtIntComma(input.khDiesel)}៛` : '--';
@@ -537,7 +848,10 @@ export function buildTelegramReportV10(input: TelegramReportInput): string {
       input.brentOil !== null
         ? `$${fmtMoney(input.brentOil, 2)}${typeof input.brentChangePct === 'number' && Number.isFinite(input.brentChangePct) ? ` (${input.brentChangePct >= 0 ? '+' : ''}${input.brentChangePct.toFixed(2)}%)` : ''}`
         : '--';
-    return `⛽ ប្រេង : សាំង ${g} | ម៉ាស៊ូត ${d} | Brent ${b}`;
+    return [
+      `⛽ ប្រេង MoC : EA92 ${g} | ម៉ាស៊ូត ${d} | Brent ${b}`,
+      `   🕒 ${mocTimeStr || '--'} · ${mocSrcStr}`,
+    ];
   };
 
   const lines: string[] = [];
@@ -551,9 +865,15 @@ export function buildTelegramReportV10(input: TelegramReportInput): string {
     lines.push('⚠️ ការជូនដំណឹងទីផ្សារប្រែប្រួល', PLAIN_DIVIDER);
   }
 
-  lines.push(`📊 របាយការណ៍សេដ្ឋកិច្ច & ICT V10.2  ·  ${m.sessionName}`);
+  lines.push(`📊 របាយការណ៍សេដ្ឋកិច្ច & ICT V10.5  ·  ${m.sessionName}`);
   if (input.triggerNote && input.triggerNote.trim()) {
     lines.push(`🔔 ${input.triggerNote.trim()}`);
+  }
+  if (input.specialReasons && input.specialReasons.length > 0) {
+    lines.push(`⚡ ${input.specialReasons.join(' · ')}`);
+  }
+  if (hy?.signalPaused && hy.pauseReasonKm) {
+    lines.push(`🛑 AI Risk Filter : ${hy.pauseReasonKm}`);
   }
 
   // 1. Detailed card(s) — updated assets appear FIRST at the very top
@@ -565,9 +885,22 @@ export function buildTelegramReportV10(input: TelegramReportInput): string {
   if (m.summaryAssets.length > 0) {
     lines.push('', '┏━━ 📋 ទិន្នន័យផ្សេងទៀត (មិនទាន់អាប់ដេត)');
     m.summaryAssets.forEach((asset, idx) => {
-      const isLast = idx === m.summaryAssets.length - 1;
-      lines.push(`${isLast ? '┗━━' : '┃'} ${buildSummaryPlainLine(asset)}`);
+      const subLines = buildSummaryPlainLine(asset);
+      const isLastAsset = idx === m.summaryAssets.length - 1;
+      subLines.forEach((sl, sIdx) => {
+        const isVeryLast = isLastAsset && sIdx === subLines.length - 1;
+        lines.push(`${isVeryLast ? '┗━━' : '┃'} ${sl}`);
+      });
     });
+  }
+
+  if (input.aiFreshlyUpdated && hy?.summaryKm) {
+    lines.push(
+      '',
+      `┏━━ 🤖 វិភាគស៊ីជម្រៅ AI (Gemini${hy.overallRiskScore !== null ? ` · ហានិភ័យរួម ${hy.overallRiskScore}/10` : ''})`,
+      `┃ ${hy.summaryKm}`,
+      hy.actionKm ? `┗━━ 🎯 អនុសាសន៍ AI : ${hy.actionKm}` : '┗━━━━━━━━━━━━━━━━━━━━'
+    );
   }
 
   lines.push('');
@@ -582,7 +915,12 @@ export function buildTelegramReportV10(input: TelegramReportInput): string {
     lines.push('📰 ព័ត៌មានជះឥទ្ធិពលទីផ្សារ : មិនទាន់មានព័ត៌មានថ្មី', '');
   }
 
-  lines.push(PLAIN_DIVIDER, `⏰ ${m.timestamp}`);
+  if (hy) {
+    lines.push(
+      `🤖 AI ថ្ងៃនេះ : FX ${hy.fxCount}/${hy.fxLimit} · មាស ${hy.goldCount}/${hy.goldLimit} · ប្រេង ${hy.fuelCount}/${hy.fuelLimit}`
+    );
+  }
+  lines.push(PLAIN_DIVIDER, `📨 ផ្ញើសារនៅ : ${m.timestamp}`);
 
   return lines.join('\n');
 }
@@ -627,23 +965,60 @@ export function buildTelegramReportV10Markdown(input: TelegramReportInput): stri
       : mdCode('--');
 
   const updatedTag = m.isPartialUpdate ? `  ✨ ${mdBold('[អាប់ដេតថ្មី]')}` : '';
+  const shortNow = formatIctShortDisplay(input.nowMs);
+  const acledaTimeStr = formatAcledaDisplay(input.acledaAsOf, shortNow);
+  const interTimeStr = input.interRateUpdatedAt || shortNow;
+  const interSrcStr = input.interRateSource || 'Yahoo Finance KHR=X';
+  const goldTimeStr = input.goldUpdatedAt || shortNow;
+  const goldSrcStr = shortGoldSourceLabel(input.goldSource);
+  const mocTimeStr = formatMocPeriodDisplay(input.khFuelAsOf);
+  const mocSrcStr = input.khFuelSource || 'ក្រសួងពាណិជ្ជកម្ម (MOC)';
+  const oilGlobalTimeStr = input.oilGlobalUpdatedAt || shortNow;
+  const oilGlobalSrcStr = input.oilGlobalSource || 'Yahoo Finance BZ=F / CL=F';
+  const riskSnap = buildAssetAnalysisSnapshot({
+    acledaSell: input.acledaSell,
+    interRate: input.interRate,
+    interSeries: input.interSeries,
+    interOhlc: input.interOhlc,
+    goldOz: input.goldOz,
+    goldDelta: m.goldDelta,
+    goldChangePct: m.goldPct,
+    goldSeries: input.goldSeries,
+    goldOhlc: input.goldOhlc,
+    brentChangePct: input.brentChangePct,
+    nowMs: input.nowMs,
+  });
+  const hy = input.hybridAi || null;
+  const ea95Text =
+    input.ea95Verified && typeof input.khGasolineSuper === 'number'
+      ? mdCode(`${fmtIntComma(input.khGasolineSuper)} ៛/L`)
+      : escapeMdV2('មិនមានក្នុងសេចក្តីប្រកាស MoC');
 
   const buildDetailedMdCard = (asset: TelegramAssetKey): string[] => {
     if (asset === 'forex') {
       const fxLines = [
         `┏━━ 💵 ${mdBold('អត្រាប្តូរប្រាក់ USD/KHR')}${updatedTag}`,
         `┃ 🏦 ${mdBold('ACLEDA BANK')} : ${acledaStr}`,
+        `┃    🕒 ${escapeMdV2(`${acledaTimeStr} · ធនាគារ ACLEDA`)}`,
       ];
       if (hasMarketRate) {
         fxLines.push(`┃ 🏪 ${mdBold('ផ្សារក្រៅផ្លូវការ')} : ${marketStr}`);
       }
       fxLines.push(
         `┃ 🌍 ${mdBold('Forex អន្តរជាតិ')} : ${interStr}`,
-        `┃ 🔮 ព្យាករណ៍ : ${mdBold(m.fxStats.forecastLabel)} \\(${escapeMdV2(`${m.fxStats.forecastConf}%`)}\\)`,
+        `┃    🕒 ${escapeMdV2(`${interTimeStr} · ${interSrcStr}`)}`,
+        `┃ 🔮 Math ព្យាករណ៍ : ${mdBold(m.fxStats.forecastLabel)} \\(${escapeMdV2(`${m.fxStats.forecastConf}%`)}\\)`,
+        `┃ ⚠️ Math ហានិភ័យ : ${mdBold(riskSnap.forex.riskLabel)} — ${escapeMdV2(riskSnap.forex.riskNote)}`,
         `┃ 📶 RSI : ${mdCode(buildRsiBar(m.fxStats.rsi))}`,
-        `┃ 🧠 ICT : ${escapeMdV2(m.fxStats.ictLine)}`,
-        `┗━━ 📢 ណែនាំ : ${mdBold(m.fxAction)}`
+        `┃ 🧠 ICT : ${escapeMdV2(m.fxStats.ictLine)}`
       );
+      if (hy?.fx) {
+        fxLines.push(
+          `┃ 🤖 AI \\(${escapeMdV2(hy.fx.at)}\\) : ${mdBold(hy.fx.bias)} · ${mdCode(hy.fx.targetRange)} · Risk ${mdCode(`${hy.fx.riskScore}/10`)}`
+        );
+        if (hy.fx.rationaleKm) fxLines.push(`┃    ↳ ${escapeMdV2(hy.fx.rationaleKm)}`);
+      }
+      fxLines.push(`┗━━ 📢 ណែនាំ : ${mdBold(m.fxAction)}`);
       return fxLines;
     }
     if (asset === 'gold') {
@@ -655,23 +1030,48 @@ export function buildTelegramReportV10Markdown(input: TelegramReportInput): stri
         `┏━━ 🥇 ${mdBold('តម្លៃមាស & ICT XAU/USD')}${updatedTag}`,
         `┃ 💰 អន្តរជាតិ : ${input.goldOz !== null ? mdCode(`$${fmtMoney(input.goldOz, 2)} / oz`) : mdCode('--')}${m.goldTrendBadge ? `  ${escapeMdV2(m.goldTrendBadge)}` : ''}`,
         `┃ 🏆 តម្លៃខ្មែរ : ${m.taelPrice !== null ? mdCode(`$${fmtMoney(m.taelPrice, 2)} / តម្លឹង`) : mdCode('--')} \\| ${m.chiPrice !== null ? mdCode(`$${fmtMoney(m.chiPrice, 2)} / ជី`) : mdCode('--')}`,
-        `┃ 🔮 ព្យាករណ៍ : ${mdBold(m.goldStats.forecastLabel)} \\(${escapeMdV2(`${m.goldStats.forecastConf}%`)}\\)`,
+        `┃    🕒 ${escapeMdV2(`មាសអាប់ដេតចុងក្រោយ : ${goldTimeStr} · ${goldSrcStr}`)}`,
+        `┃ 🔮 Math ព្យាករណ៍ : ${mdBold(m.goldStats.forecastLabel)} \\(${escapeMdV2(`${m.goldStats.forecastConf}%`)}\\)`,
+        `┃ ⚠️ Math ហានិភ័យ : ${mdBold(riskSnap.gold.riskLabel)} — ${escapeMdV2(riskSnap.gold.riskNote)}`,
         `┃ 📶 RSI : ${mdCode(buildRsiBar(m.goldStats.rsi))}`,
         `┃ 🧠 ICT : ${escapeMdV2(m.goldStats.ictLine)}`,
-        `┗━━ 👉 ផែនការ : ${mdBold(m.goldPlanLabel)}${goldNext}`,
       ];
+      if (hy?.gold) {
+        goldLines.push(
+          `┃ 🤖 AI \\(${escapeMdV2(hy.gold.at)}\\) : ${mdBold(hy.gold.bias)} · ${mdCode(hy.gold.targetRange)} · Risk ${mdCode(`${hy.gold.riskScore}/10`)}`
+        );
+        if (hy.gold.rationaleKm) goldLines.push(`┃    ↳ ${escapeMdV2(hy.gold.rationaleKm)}`);
+      }
+      goldLines.push(`┗━━ 👉 ផែនការ : ${mdBold(m.goldPlanLabel)}${goldNext}`);
       return goldLines;
     }
-    return [
+    const fuelLines = [
       `┏━━ ⛽ ${mdBold('តម្លៃសាំង & ម៉ាស៊ូត')}${updatedTag}`,
-      `┃ 🇰🇭 កម្ពុជា : សាំង ${mdCode(khGasStr)} \\| ម៉ាស៊ូត ${mdCode(khDieStr)}`,
-      `┃ 🏢 ស្ថានីយ : ${escapeMdV2('TotalEnergies · Caltex · Tela (MoC)')}`,
+      `┃ 🏢 ស្ថានីយ : ${escapeMdV2('TotalEnergies · Caltex · Tela (ពិដាន MoC)')}`,
+      `┃ 🟢 សាំង EA92 : ${mdCode(khGasStr)}`,
+      `┃ 🔵 សាំង EA95 : ${ea95Text}`,
+      `┃ 🟡 ម៉ាស៊ូត : ${mdCode(khDieStr)}`,
+      `┃    🕒 ${escapeMdV2(`ប្រេងអាប់ដេតចុងក្រោយ : ${mocTimeStr || 'មិនទាន់មានកាលបរិច្ឆេទ'} · ${mocSrcStr}`)}`,
       `┃ 🛢️ អន្តរជាតិ : Brent ${brentStr} \\| WTI ${wtiStr}`,
-      `┗━━ 🔮 ព្យាករណ៍ : ${mdBold(getOilForecastLabel(input.brentChangePct))}`,
+      `┃    🕒 ${escapeMdV2(`ប្រេងពិភពលោកអាប់ដេត : ${oilGlobalTimeStr} · ${oilGlobalSrcStr}`)}`,
+      `┃ 🔮 Math ព្យាករណ៍ : ${mdBold(getOilForecastLabel(input.brentChangePct))}`,
+      `┃ ⚠️ Math ហានិភ័យ : ${mdBold(riskSnap.fuel.riskLabel)} — ${escapeMdV2(riskSnap.fuel.riskNote)}`,
     ];
+    if (hy?.fuel) {
+      fuelLines.push(
+        `┃ 🤖 AI \\(${escapeMdV2(hy.fuel.at)}\\) : ${mdBold(hy.fuel.bias)} · ${mdCode(hy.fuel.targetRange)} · Risk ${mdCode(`${hy.fuel.riskScore}/10`)}`
+      );
+      if (hy.fuelNextRoundKm) fuelLines.push(`┃    ↳ ${escapeMdV2(hy.fuelNextRoundKm)}`);
+    }
+    fuelLines.push(
+      input.mocAnnouncementUrl
+        ? `┗━━ 🔗 ${escapeMdV2(input.mocAnnouncementUrl)}`
+        : escapeMdV2('┗━━━━━━━━━━━━━━━━━━━━')
+    );
+    return fuelLines;
   };
 
-  const buildSummaryMdLine = (asset: TelegramAssetKey): string => {
+  const buildSummaryMdLine = (asset: TelegramAssetKey): string[] => {
     if (asset === 'forex') {
       const ac =
         input.acledaBuy !== null && input.acledaSell !== null
@@ -679,12 +1079,18 @@ export function buildTelegramReportV10Markdown(input: TelegramReportInput): stri
           : '--';
       const inter =
         input.interRate !== null ? `${fmtMoney(input.interRate, 2)}៛` : '--';
-      return `💵 ${mdBold('USD/KHR')} : ACLEDA ${mdCode(ac)} \\| Forex ${mdCode(inter)} \\(${escapeMdV2(m.fxAction)}\\)`;
+      return [
+        `💵 ${mdBold('USD/KHR')} : ACLEDA ${mdCode(ac)} \\| Forex ${mdCode(inter)} \\(${escapeMdV2(riskSnap.forex.riskLabel)}\\)`,
+        `   🕒 ${escapeMdV2(`${interTimeStr} · ${interSrcStr}`)}`,
+      ];
     }
     if (asset === 'gold') {
       const oz = input.goldOz !== null ? `$${fmtMoney(input.goldOz, 2)}/oz` : '--';
       const tael = m.taelPrice !== null ? `$${fmtMoney(m.taelPrice, 2)}/តម្លឹង` : '--';
-      return `🥇 ${mdBold('មាស')} : ${mdCode(oz)} \\| ${mdCode(tael)} \\(${escapeMdV2(m.goldPlanLabel)}\\)`;
+      return [
+        `🥇 ${mdBold('មាស')} : ${mdCode(oz)} \\| ${mdCode(tael)} \\(${escapeMdV2(`${m.goldPlanLabel} · ${riskSnap.gold.riskLabel}`)}\\)`,
+        `   🕒 ${escapeMdV2(`${goldTimeStr} · ${goldSrcStr}`)}`,
+      ];
     }
     const g = input.khGasoline !== null ? `${fmtIntComma(input.khGasoline)}៛` : '--';
     const d = input.khDiesel !== null ? `${fmtIntComma(input.khDiesel)}៛` : '--';
@@ -694,7 +1100,10 @@ export function buildTelegramReportV10Markdown(input: TelegramReportInput): stri
         : '';
     const b =
       input.brentOil !== null ? `$${fmtMoney(input.brentOil, 2)}${bPct}` : '--';
-    return `⛽ ${mdBold('ប្រេង')} : សាំង ${mdCode(g)} \\| ម៉ាស៊ូត ${mdCode(d)} \\| Brent ${mdCode(b)}`;
+    return [
+      `⛽ ${mdBold('ប្រេង MoC')} : EA92 ${mdCode(g)} \\| ម៉ាស៊ូត ${mdCode(d)} \\| Brent ${mdCode(b)}`,
+      `   🕒 ${escapeMdV2(`${mocTimeStr || '--'} · ${mocSrcStr}`)}`,
+    ];
   };
 
   const lines: string[] = [];
@@ -712,10 +1121,16 @@ export function buildTelegramReportV10Markdown(input: TelegramReportInput): stri
   }
 
   lines.push(
-    `📊 ${mdBold('របាយការណ៍សេដ្ឋកិច្ច & ICT V10.2')}  ·  ${mdCode(m.sessionName)}`
+    `📊 ${mdBold('របាយការណ៍សេដ្ឋកិច្ច & ICT V10.5')}  ·  ${mdCode(m.sessionName)}`
   );
   if (input.triggerNote && input.triggerNote.trim()) {
     lines.push(`🔔 ${escapeMdV2(input.triggerNote.trim())}`);
+  }
+  if (input.specialReasons && input.specialReasons.length > 0) {
+    lines.push(`⚡ ${escapeMdV2(input.specialReasons.join(' · '))}`);
+  }
+  if (hy?.signalPaused && hy.pauseReasonKm) {
+    lines.push(`🛑 ${mdBold('AI Risk Filter')} : ${escapeMdV2(hy.pauseReasonKm)}`);
   }
 
   // 1. Updated asset(s) first as full detailed card(s)
@@ -727,9 +1142,24 @@ export function buildTelegramReportV10Markdown(input: TelegramReportInput): stri
   if (m.summaryAssets.length > 0) {
     lines.push('', `┏━━ 📋 ${mdBold('ទិន្នន័យផ្សេងទៀត (មិនទាន់អាប់ដេត)')}`);
     m.summaryAssets.forEach((asset, idx) => {
-      const isLast = idx === m.summaryAssets.length - 1;
-      lines.push(`${isLast ? '┗━━' : '┃'} ${buildSummaryMdLine(asset)}`);
+      const subLines = buildSummaryMdLine(asset);
+      const isLastAsset = idx === m.summaryAssets.length - 1;
+      subLines.forEach((sl, sIdx) => {
+        const isVeryLast = isLastAsset && sIdx === subLines.length - 1;
+        lines.push(`${isVeryLast ? '┗━━' : '┃'} ${sl}`);
+      });
     });
+  }
+
+  if (input.aiFreshlyUpdated && hy?.summaryKm) {
+    lines.push(
+      '',
+      `┏━━ 🤖 ${mdBold(`វិភាគស៊ីជម្រៅ AI (Gemini${hy.overallRiskScore !== null ? ` · ហានិភ័យរួម ${hy.overallRiskScore}/10` : ''})`)}`,
+      `┃ ${escapeMdV2(hy.summaryKm)}`,
+      hy.actionKm
+        ? `┗━━ 🎯 ${mdBold('អនុសាសន៍ AI')} : ${escapeMdV2(hy.actionKm)}`
+        : escapeMdV2('┗━━━━━━━━━━━━━━━━━━━━')
+    );
   }
 
   lines.push('');
@@ -747,7 +1177,12 @@ export function buildTelegramReportV10Markdown(input: TelegramReportInput): stri
     );
   }
 
-  lines.push(escapeMdV2(PLAIN_DIVIDER), `⏰ ${mdItalic(m.timestamp)}`);
+  if (hy) {
+    lines.push(
+      `🤖 ${escapeMdV2(`AI ថ្ងៃនេះ : FX ${hy.fxCount}/${hy.fxLimit} · មាស ${hy.goldCount}/${hy.goldLimit} · ប្រេង ${hy.fuelCount}/${hy.fuelLimit}`)}`
+    );
+  }
+  lines.push(escapeMdV2(PLAIN_DIVIDER), `📨 ${mdItalic(`ផ្ញើសារនៅ : ${m.timestamp}`)}`);
 
   return lines.join('\n');
 }

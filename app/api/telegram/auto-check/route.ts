@@ -3,12 +3,20 @@ import {OHLCPoint} from '@/lib/indicators';
 import {fetchVerifiedMocFuelPrices} from '@/lib/moc-fuel';
 import {getGeminiQuotaStatus} from '@/lib/gemini-quota';
 import {
+  buildAssetAnalysisSnapshot,
   buildTelegramReportV10,
   buildTelegramReportV10Markdown,
   getTrendEmoji,
   TelegramAssetKey,
   TelegramNewsEntry,
 } from '@/lib/telegram-report';
+import {
+  detectHybridSpecialEvents,
+  loadHybridAiState,
+  runHybridDeepAiIfNeeded,
+  saveHybridAiState,
+  toHybridAiDisplaySnapshot,
+} from '@/lib/hybrid-ai-state';
 import {translateHeadlinesToKhmer} from '@/lib/translate-khmer';
 import {verifyOwnerRequest} from '@/lib/server-auth';
 import {
@@ -1017,13 +1025,106 @@ async function runAutoCheckCore(options: {
       ? Number((oil.wti - prev.wti).toFixed(2))
       : null;
 
+  const analysisSnap = buildAssetAnalysisSnapshot({
+    acledaSell: fx.acledaSell ?? next.acledaSell ?? prev.acledaSell ?? null,
+    interRate: fx.interRate ?? next.interRate ?? prev.interRate ?? null,
+    interSeries: fx.interSeries,
+    interOhlc: fx.interOhlc,
+    goldOz: goldOz ?? next.goldAnchorOz ?? prev.goldAnchorOz ?? null,
+    goldDelta,
+    goldChangePct,
+    goldSeries: goldData.goldSeries,
+    goldOhlc: goldData.goldOhlc,
+    brentChangePct: oil.brentChangePct,
+    nowMs,
+  });
+
+  const hybridState = loadHybridAiState(nowMs);
+  const isNewMocAnnouncement = Boolean(
+    oil.mocAnnouncementUrl &&
+      prev.mocAnnouncementUrl &&
+      oil.mocAnnouncementUrl !== prev.mocAnnouncementUrl
+  );
+
+  let newsItemsForReport: TelegramNewsEntry[] = [];
+  if (messages.length > 0 || !dryRun) {
+    // Only fetch news on live runs or when a message is being previewed
+    if (messages.length > 0) {
+      newsItemsForReport = await fetchLiveNewsForReport();
+    }
+  }
+
+  const specialEvents = detectHybridSpecialEvents({
+    session: analysisSnap.session,
+    newsItems: newsItemsForReport,
+    goldDelta,
+    goldChangePct,
+    brentChangePct: oil.brentChangePct,
+    isNewMocAnnouncement,
+    aiState: hybridState,
+    nowMs,
+  });
+
+  if (analysisSnap.session && hybridState.lastSession !== analysisSnap.session) {
+    const prevSession = hybridState.lastSession;
+    hybridState.lastSession = analysisSnap.session;
+    if (!dryRun) {
+      saveHybridAiState(hybridState);
+      if (prevSession && messages.length === 0 && specialEvents.isSpecial) {
+        messages.push({
+          topic: 'summary',
+          urgency: 'HIGH',
+          triggerNote: `⚡ ${specialEvents.reasons.join(' · ')}`,
+        });
+        newsItemsForReport = await fetchLiveNewsForReport();
+      }
+    }
+  }
+
+  let aiFreshlyUpdated = false;
+  if (!dryRun && messages.length > 0) {
+    const fxTriggered = messages.some((m) => m.topic === 'forex');
+    const goldTriggered = messages.some(
+      (m) => m.topic === 'gold' || m.topic === 'gold_extreme'
+    );
+    const ictSummary = [
+      `Session: ${analysisSnap.session}`,
+      `FX ICT: ${analysisSnap.forex.ictLine} | RSI ${analysisSnap.forex.rsi ?? '--'}`,
+      `Gold ICT: ${analysisSnap.gold.ictLine} | RSI ${analysisSnap.gold.rsi ?? '--'}`,
+    ].join(' || ');
+    const aiRes = await runHybridDeepAiIfNeeded({
+      isFirstRun: isFirst,
+      force,
+      fxTriggered,
+      goldTriggered,
+      isNewMocAnnouncement,
+      special: specialEvents,
+      aiState: hybridState,
+      market: {
+        session: analysisSnap.session,
+        goldOz: goldOz ?? next.goldAnchorOz ?? prev.goldAnchorOz ?? null,
+        acledaBuy: fx.acledaBuy ?? next.acledaBuy ?? prev.acledaBuy ?? null,
+        acledaSell: fx.acledaSell ?? next.acledaSell ?? prev.acledaSell ?? null,
+        nbcRate: fx.nbcRate ?? next.nbcRate ?? prev.nbcRate ?? null,
+        interRate: fx.interRate ?? next.interRate ?? prev.interRate ?? null,
+        brentOil: oil.brent ?? next.brent ?? prev.brent ?? null,
+        wtiOil: oil.wti ?? next.wti ?? prev.wti ?? null,
+        khGasoline: oil.khEa92 ?? next.khEa92 ?? prev.khEa92 ?? null,
+        khDiesel: oil.khDiesel ?? next.khDiesel ?? prev.khDiesel ?? null,
+        ictSummary,
+        headlines: newsItemsForReport.slice(0, 6).map((n) => n.title),
+      },
+      nowMs,
+    });
+    aiFreshlyUpdated = aiRes.updated;
+  }
+
   let formattedMessages: Array<{
     topic: string;
     text: string;
     markdown: string;
   }> = [];
   if (messages.length > 0) {
-    const newsItems = await fetchLiveNewsForReport();
     const isSummaryOnly =
       messages.length === 1 && messages[0].topic === 'summary';
 
@@ -1064,31 +1165,43 @@ async function runAutoCheckCore(options: {
     const reportInput = {
       acledaBuy: fx.acledaBuy ?? next.acledaBuy ?? prev.acledaBuy ?? null,
       acledaSell: fx.acledaSell ?? next.acledaSell ?? prev.acledaSell ?? null,
+      acledaAsOf: fx.acledaAsOf ?? null,
       acledaSellDelta,
       marketBuy: null,
       marketSell: null,
       interRate: fx.interRate ?? next.interRate ?? prev.interRate ?? null,
+      interRateSource: fx.interRateSource ?? null,
       interDelta,
       goldOz: goldOz ?? next.goldAnchorOz ?? prev.goldAnchorOz ?? null,
+      goldSource: 'gold-api.com XAU (Forex)',
       goldDelta,
       goldChangePct,
       khGasoline: oil.khEa92 ?? next.khEa92 ?? prev.khEa92 ?? null,
+      khGasolineSuper: oil.ea95Verified ? (oil.khEa95 ?? null) : null,
+      ea95Verified: Boolean(oil.ea95Verified),
       khDiesel: oil.khDiesel ?? next.khDiesel ?? prev.khDiesel ?? null,
+      khFuelAsOf: oil.khAsOf ?? next.mocEffectivePeriod ?? prev.mocEffectivePeriod ?? null,
+      khFuelSource: oil.khSource ?? 'ក្រសួងពាណិជ្ជកម្ម (MOC)',
+      mocAnnouncementUrl: oil.mocAnnouncementUrl ?? next.mocAnnouncementUrl ?? prev.mocAnnouncementUrl ?? null,
       brentOil: oil.brent ?? next.brent ?? prev.brent ?? null,
       brentDelta,
       brentChangePct: oil.brentChangePct,
       wtiOil: oil.wti ?? next.wti ?? prev.wti ?? null,
       wtiDelta,
+      oilGlobalSource: 'Yahoo Finance BZ=F / CL=F',
       interSeries: fx.interSeries,
       interOhlc: fx.interOhlc,
       goldSeries: goldData.goldSeries,
       goldOhlc: goldData.goldOhlc,
-      newsItems,
+      newsItems: newsItemsForReport,
       updatedAssets: isSummaryOnly ? undefined : updatedAssets,
       triggerNote: combinedNotes.length > 0 ? combinedNotes.join(' | ') : undefined,
       urgency: combinedUrgency,
       volatilityBadge:
         combinedBadges.length > 0 ? combinedBadges.join(' · ') : null,
+      hybridAi: toHybridAiDisplaySnapshot(hybridState),
+      aiFreshlyUpdated,
+      specialReasons: specialEvents.reasons,
       nowMs,
     };
 
@@ -1151,6 +1264,14 @@ async function runAutoCheckCore(options: {
         },
         goldOz,
         fuel: oil,
+      },
+      analysis: analysisSnap,
+      specialEvents: specialEvents.reasons,
+      hybridAiQuota: {
+        dayKey: hybridState.dayKey,
+        fx: `${hybridState.fxCount}/10`,
+        gold: `${hybridState.goldCount}/20`,
+        fuel: `${hybridState.fuelCount}/1`,
       },
       verification: {
         syntheticDataUsed: false,
