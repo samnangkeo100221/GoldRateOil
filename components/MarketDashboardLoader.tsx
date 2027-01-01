@@ -223,12 +223,37 @@ export function MarketDashboard({
   }, []);
 
   useEffect(() => {
-    void fetchLive(false);
-    const id = window.setInterval(() => {
-      void fetchLive(false);
-    }, 60 * 1000);
-    return () => window.clearInterval(id);
-  }, [fetchLive]);
+    let cancelled = false;
+    const poll = () => {
+      fetch('/api/telegram/auto-check?dryRun=1', {cache: 'no-store'})
+        .then(async (resp) => {
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          return (await resp.json()) as AutoCheckSnapshot;
+        })
+        .then((json) => {
+          if (cancelled) return;
+          if (!json?.ok) throw new Error('Invalid snapshot');
+          setSnapshot(json);
+          setError(null);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setError('មិនអាចទាញទិន្នន័យទីផ្សារផ្ទាល់បានទេ សូមចុចផ្ទុកឡើងវិញ។');
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setLoading(false);
+            setRefreshing(false);
+          }
+        });
+    };
+    poll();
+    const id = window.setInterval(poll, 60 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, []);
 
   const fx = snapshot?.current?.forex;
   const fuel = snapshot?.current?.fuel;

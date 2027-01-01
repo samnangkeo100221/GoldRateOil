@@ -182,15 +182,12 @@ export default function GoldTrendChart({
   const gradId = useId().replace(/:/g, '');
   const [interval, setInterval] = useState<GoldChartInterval>(defaultInterval);
   const [view, setView] = useState<GoldSeriesView>(defaultView);
-  const [premium, setPremium] = useState<number>(goldPremiumPerTael);
+  const [premiumOverride, setPremiumOverride] = useState<number | null>(null);
+  const premium = premiumOverride ?? goldPremiumPerTael;
 
   const [respData, setRespData] = useState<HistoryApiResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setPremium(goldPremiumPerTael);
-  }, [goldPremiumPerTael]);
 
   const loadData = useCallback(async (target: GoldChartInterval) => {
     setLoading(true);
@@ -213,8 +210,31 @@ export default function GoldTrendChart({
   }, []);
 
   useEffect(() => {
-    void loadData(interval);
-  }, [interval, loadData]);
+    let cancelled = false;
+    fetch(`/api/history?range=${interval}`, {cache: 'no-store'})
+      .then(async (resp) => {
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        return (await resp.json()) as HistoryApiResponse;
+      })
+      .then((json) => {
+        if (cancelled) return;
+        if (!json?.ok || !Array.isArray(json.points)) {
+          throw new Error('ទិន្នន័យមិនត្រឹមត្រូវ');
+        }
+        setRespData(json);
+        setError(null);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setError('មិនអាចទាញទិន្នន័យក្រាបមាសបានទេ សូមសាកល្បងម្ដងទៀត។');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [interval]);
 
   const chartData = useMemo<ChartDatum[]>(() => {
     if (!respData?.points) return [];
@@ -289,7 +309,13 @@ export default function GoldTrendChart({
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => setInterval(opt.id)}
+                  onClick={() => {
+                    if (opt.id !== interval) {
+                      setLoading(true);
+                      setError(null);
+                      setInterval(opt.id);
+                    }
+                  }}
                   className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                     active
                       ? 'bg-[#0D253F] text-white shadow-sm dark:bg-amber-500 dark:text-slate-950'
@@ -345,7 +371,7 @@ export default function GoldTrendChart({
             value={premium}
             onChange={(e) => {
               const v = Number(e.target.value);
-              setPremium(Number.isFinite(v) ? v : 0);
+              setPremiumOverride(Number.isFinite(v) ? v : 0);
             }}
             className="w-16 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-0.5 text-right font-mono text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500"
           />

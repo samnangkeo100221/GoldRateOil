@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Clock,
   Copy,
-  ExternalLink,
   Flame,
   Loader2,
   Play,
@@ -63,7 +62,7 @@ export default function TelegramServerAutoCard({
 
   const rawOrigin =
     typeof window !== 'undefined' ? window.location.origin : '';
-  // External schedulers (Apps Script / cron-job.org) must hit the public shared URL (ais-pre-), not the private dev preview URL (ais-dev-)
+  // External triggers (Google Apps Script) must hit the public shared URL (ais-pre-), not the private dev preview URL (ais-dev-)
   const publicOrigin = rawOrigin.includes('ais-dev-')
     ? rawOrigin.replace('ais-dev-', 'ais-pre-')
     : rawOrigin;
@@ -368,24 +367,11 @@ function setupTrigger() {
       <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-3 space-y-2 text-slate-200 leading-relaxed">
         <div className="font-semibold text-sky-300 flex items-center gap-1.5">
           <Clock className="h-3.5 w-3.5" />
-          <span>ជម្រើសទី ១ (ងាយស្រួលបំផុត - មិនបាច់សរសេរកូដ!) — ប្រើ cron-job.org ឥតគិតថ្លៃ</span>
+          <span>របៀបដំណើរការស្វ័យប្រវត្តិ (Server Auto-Send / Google Apps Script)</span>
         </div>
         <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-300">
-          <li>ចុច <strong>Copy URL</strong> ខាងក្រោម (ជា URL សាធារណៈ <code className="font-mono text-emerald-300">ais-pre-...</code>)</li>
-          <li>
-            ចូល{' '}
-            <a
-              href="https://cron-job.org"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-0.5 text-sky-400 underline hover:text-sky-300"
-            >
-              cron-job.org
-              <ExternalLink className="h-2.5 w-2.5" />
-            </a>{' '}
-            → Create Cronjob → Paste URL → កំណត់ <strong>Every 1 minute</strong> → Save!
-          </li>
-          <li>Server នឹងភ្ញាក់ ពិនិត្យតម្លៃមាស/អត្រា/ប្រេង និងផ្ញើទៅ Telegram 24/7 ទោះអ្នកបិទទូរស័ព្ទក៏ដោយ!</li>
+          <li>បើក <strong>Server Auto: ON</strong> ខាងលើ ដើម្បីឱ្យ Server ពិនិត្យតម្លៃមាស/អត្រា/ប្រេង រៀងរាល់ 60 វិនាទី។</li>
+          <li>បើចង់ហៅផ្ទាល់ពី Google Apps Script សូមចុច <strong>Copy URL</strong> ឬបើកប៊ូតុង <strong>Google Apps Script</strong> ខាងក្រោម។</li>
         </ol>
         <p className="text-[10px] text-amber-200/90">
           💡 ចំណាំ៖ ដើម្បីឱ្យដំណើរការរហូតទោះ Cloud Run Restart សូមដាក់ <code className="font-mono">TELEGRAM_BOT_TOKEN</code> និង <code className="font-mono">TELEGRAM_CHAT_ID</code> ក្នុង <strong>Settings &gt; Secrets</strong>។
@@ -440,7 +426,7 @@ function setupTrigger() {
           onClick={() => setShowScript((v) => !v)}
           className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-1.5 font-semibold text-indigo-200 hover:bg-indigo-500/25 cursor-pointer"
         >
-          <span>{showScript ? 'លាក់កូដ Apps Script' : 'ជម្រើសទី ២: Google Apps Script'}</span>
+          <span>{showScript ? 'លាក់កូដ Apps Script' : 'កូដ Google Apps Script'}</span>
         </button>
       </div>
 

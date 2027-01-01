@@ -725,32 +725,22 @@ async function sendTelegramText(
 async function isAuthorized(
   req: NextRequest,
   requiresPrivilegedAccess: boolean
-): Promise<{ok: boolean; isOwnerOrCron: boolean}> {
-  const secret = (process.env.CRON_SECRET || '').trim();
+): Promise<{ok: boolean; isOwner: boolean}> {
   const authHeader = req.headers.get('authorization') || '';
-  const urlSecret = new URL(req.url).searchParams.get('secret') || '';
-
-  if (secret && (authHeader === `Bearer ${secret}` || urlSecret === secret)) {
-    return {ok: true, isOwnerOrCron: true};
-  }
 
   if (authHeader.startsWith('Bearer ')) {
     const owner = await verifyOwnerRequest(req);
     if (owner.ok) {
-      return {ok: true, isOwnerOrCron: true};
+      return {ok: true, isOwner: true};
     }
   }
 
-  if (secret) {
-    return {ok: false, isOwnerOrCron: false};
-  }
-
   if (requiresPrivilegedAccess) {
-    return {ok: false, isOwnerOrCron: false};
+    return {ok: false, isOwner: false};
   }
 
-  // Allow external cron pingers (cron-job.org / Google Apps Script) when CRON_SECRET is not yet set
-  return {ok: true, isOwnerOrCron: false};
+  // Allow non-privileged market read (dryRun=1) and Google Apps Script auto-check pings
+  return {ok: true, isOwner: false};
 }
 
 async function runAutoCheckCore(options: {
@@ -1375,7 +1365,7 @@ async function handleAutoCheck(
     return NextResponse.json(
       {
         ok: false,
-        error: 'សូមចូលគណនី Google (Owner) ឬកំណត់ CRON_SECRET ដើម្បីប្រើប្រាស់មុខងារនេះ។',
+        error: 'សូមចូលគណនី Google (Owner) ដើម្បីប្រើប្រាស់មុខងារនេះ។',
       },
       {status: 401}
     );
