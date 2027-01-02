@@ -70,6 +70,7 @@ import {
 } from '@/components/UnifiedCenterPanels';
 import AiForecastStudio from '@/components/AiForecastStudio';
 import IctFvgAutoSignalPanel from '@/components/IctFvgAutoSignalPanel';
+import IctTechnicalInsightsSection from '@/components/IctTechnicalInsightsSection';
 import HistoricalPriceChart from '@/components/HistoricalPriceChart';
 import GoldTrendChart from '@/components/GoldTrendChart';
 import MacroNewsTicker from '@/components/MacroNewsTicker';
@@ -700,6 +701,7 @@ export default function MarketDashboard() {
     refreshingAsset.forex || refreshingAsset.gold || refreshingAsset.fuel;
   const [activeInfoTab, setActiveInfoTab] = useState<
     | 'ai_risk'
+    | 'ict_concepts'
     | 'converter'
     | 'alerts'
     | 'portfolio'
@@ -1311,13 +1313,17 @@ export default function MarketDashboard() {
 
               const isInitial =
                 prev.interRate === null && prev.acledaSell === null;
+              const minAcledaKhr = Math.max(
+                1,
+                Number(prev.acledaMinChangeKhr) || 1
+              );
               const interMin = Math.max(1, minKhr);
               const interMet =
                 interDelta !== null && Math.abs(interDelta) >= interMin;
               const sellMet =
-                sellDelta !== null && Math.abs(sellDelta) >= 1;
+                sellDelta !== null && Math.abs(sellDelta) >= minAcledaKhr;
               const buyMet =
-                buyDelta !== null && Math.abs(buyDelta) >= 1;
+                buyDelta !== null && Math.abs(buyDelta) >= minAcledaKhr;
               const metThreshold = interMet || sellMet || buyMet;
 
               if (isInitial || forceUpdate || metThreshold) {
@@ -1494,7 +1500,7 @@ export default function MarketDashboard() {
                   : null;
               const isInitial = prev.goldOz === null;
               const metThreshold =
-                goldDelta !== null && Math.abs(goldDelta) > minUsd;
+                goldDelta !== null && Math.abs(goldDelta) >= minUsd;
 
               if (isInitial || forceUpdate || metThreshold) {
                 const deltaSummary =
@@ -1604,13 +1610,13 @@ export default function MarketDashboard() {
                 prev.khGasoline === null &&
                 prev.khDiesel === null;
               const brentMet =
-                brentDelta !== null && Math.abs(brentDelta) > minOilUsd;
+                brentDelta !== null && Math.abs(brentDelta) >= minOilUsd;
               const wtiMet =
-                wtiDelta !== null && Math.abs(wtiDelta) > minOilUsd;
+                wtiDelta !== null && Math.abs(wtiDelta) >= minOilUsd;
               const gasMet =
-                gasDelta !== null && Math.abs(gasDelta) > minFuelKhr;
+                gasDelta !== null && Math.abs(gasDelta) >= minFuelKhr;
               const dieMet =
-                dieDelta !== null && Math.abs(dieDelta) > minFuelKhr;
+                dieDelta !== null && Math.abs(dieDelta) >= minFuelKhr;
               const metThreshold = brentMet || wtiMet || gasMet || dieMet;
 
               if (isInitial || forceUpdate || metThreshold) {
@@ -1713,9 +1719,9 @@ export default function MarketDashboard() {
                       updatedAssets: ['fuel'],
                       triggerNote: `តម្លៃប្រេងប្រែប្រួល: ${deltaSummary}`,
                       urgency:
-                        brentDelta !== null && Math.abs(brentDelta) >= 3
+                        brentDelta !== null && Math.abs(brentDelta) >= 10
                           ? 'EXTREME'
-                          : brentDelta !== null && Math.abs(brentDelta) >= 1
+                          : brentDelta !== null && Math.abs(brentDelta) >= 5
                             ? 'HIGH'
                             : 'NORMAL',
                       brentDelta,
@@ -1784,6 +1790,14 @@ export default function MarketDashboard() {
         setState((prev) => {
           const parsed = raw ? JSON.parse(raw) : {};
           const next = {...prev, ...parsed};
+          if (!localStorage.getItem('kh_market_thresholds_v2_migrated')) {
+            next.acledaMinChangeKhr = 1;
+            next.forexMinChangeKhr = 10;
+            next.goldMinChangeUsd = 50;
+            next.fuelMinChangeKhr = 1;
+            next.oilMinChangeUsd = 5;
+            localStorage.setItem('kh_market_thresholds_v2_migrated', '1');
+          }
           if (['forex', 'gold', 'fuel', 'info'].includes(hashPage)) {
             next.activePage = hashPage as MarketState['activePage'];
           }
@@ -4050,24 +4064,44 @@ export default function MarketDashboard() {
 
                 <div className="flex flex-wrap items-center gap-2">
                   {page === 'forex' && (
-                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium">
-                      <span>{t('លក្ខខណ្ឌអាប់ដេត៖ ≥', 'Trigger ≥')}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step={0.5}
-                        value={state.forexMinChangeKhr}
-                        onChange={(e) => {
-                          const v = Math.max(0, Number(e.target.value) || 0);
-                          updateState((prev) => ({
-                            ...prev,
-                            forexMinChangeKhr: v,
-                          }));
-                        }}
-                        className="w-16 px-1.5 py-0.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono text-xs text-center"
-                      />
-                      <span>៛</span>
-                    </label>
+                    <div className="inline-flex flex-wrap items-center gap-2 text-[11px] font-medium">
+                      <label className="inline-flex items-center gap-1">
+                        <span>{t('ACLEDA ≥', 'ACLEDA ≥')}</span>
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={state.acledaMinChangeKhr ?? 1}
+                          onChange={(e) => {
+                            const v = Math.max(1, Number(e.target.value) || 1);
+                            updateState((prev) => ({
+                              ...prev,
+                              acledaMinChangeKhr: v,
+                            }));
+                          }}
+                          className="w-12 px-1.5 py-0.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono text-xs text-center"
+                        />
+                        <span>៛</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1">
+                        <span>{t('Forex ≥', 'Forex ≥')}</span>
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={state.forexMinChangeKhr}
+                          onChange={(e) => {
+                            const v = Math.max(1, Number(e.target.value) || 1);
+                            updateState((prev) => ({
+                              ...prev,
+                              forexMinChangeKhr: v,
+                            }));
+                          }}
+                          className="w-14 px-1.5 py-0.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono text-xs text-center"
+                        />
+                        <span>៛</span>
+                      </label>
+                    </div>
                   )}
 
                   {page === 'gold' && (
@@ -4098,7 +4132,7 @@ export default function MarketDashboard() {
                         <input
                           type="number"
                           min={0}
-                          step={0.05}
+                          step={0.5}
                           value={state.oilMinChangeUsd}
                           onChange={(e) => {
                             const v = Math.max(0, Number(e.target.value) || 0);
@@ -4114,11 +4148,11 @@ export default function MarketDashboard() {
                         <span>{t('កម្ពុជា ≥', 'KH ≥')}</span>
                         <input
                           type="number"
-                          min={0}
-                          step={5}
+                          min={1}
+                          step={1}
                           value={state.fuelMinChangeKhr}
                           onChange={(e) => {
-                            const v = Math.max(0, Number(e.target.value) || 0);
+                            const v = Math.max(1, Number(e.target.value) || 1);
                             updateState((prev) => ({
                               ...prev,
                               fuelMinChangeKhr: v,
@@ -5045,6 +5079,23 @@ export default function MarketDashboard() {
               </div>
             </div>
 
+            {/* Dedicated ICT Trading Concepts & Technical Market Analysis Insights Section */}
+            <div className="lg:col-span-2">
+              <IctTechnicalInsightsSection
+                key={`ict-${state.activePage}`}
+                state={state}
+                defaultAsset={
+                  state.activePage === 'gold'
+                    ? 'gold'
+                    : state.activePage === 'fuel'
+                      ? 'fuel'
+                      : 'forex'
+                }
+                allowAssetSwitch={false}
+                compact
+              />
+            </div>
+
             {/* Strictly Isolated Per-Page Forecast & Market News / Price Drivers Section */}
             <div className="lg:col-span-2 grid grid-cols-1 lg:grid-cols-2 gap-4">
               {/* Left Card: Advance Forecast & Key Price Drivers strictly for current page's asset */}
@@ -5356,6 +5407,13 @@ export default function MarketDashboard() {
                   ),
                 },
                 {
+                  id: 'ict_concepts',
+                  label: t(
+                    'ICT & វិភាគបច្ចេកទេស',
+                    'ICT Concepts & Analysis'
+                  ),
+                },
+                {
                   id: 'converter',
                   label: t('គណនាប្តូរប្រាក់ មាស & ប្រេង', 'Calculators (FX/Gold/Fuel)'),
                 },
@@ -5409,6 +5467,17 @@ export default function MarketDashboard() {
                 );
               })}
             </div>
+
+            {/* Tab 0b: Dedicated ICT Trading Concepts & Technical Market Analysis */}
+            {activeInfoTab === 'ict_concepts' && (
+              <div className="p-4 sm:p-6">
+                <IctTechnicalInsightsSection
+                  state={state}
+                  defaultAsset="gold"
+                  allowAssetSwitch
+                />
+              </div>
+            )}
 
             {/* Tab 0: Unified Gemini AI Sentiment, Red USD Calendar (UTC+7), Pre-News Bot & Position Sizing */}
             {activeInfoTab === 'ai_risk' && (

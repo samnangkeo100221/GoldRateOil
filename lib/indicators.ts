@@ -152,6 +152,7 @@ export interface MarketState {
   forexLastDelta: string | null;
   goldLastDelta: string | null;
   fuelLastDelta: string | null;
+  acledaMinChangeKhr: number;
   forexMinChangeKhr: number;
   goldMinChangeUsd: number;
   oilMinChangeUsd: number;
@@ -226,9 +227,10 @@ export const DEFAULT_MARKET_STATE: MarketState = {
   forexLastDelta: null,
   goldLastDelta: null,
   fuelLastDelta: null,
-  forexMinChangeKhr: 5,
+  acledaMinChangeKhr: 1,
+  forexMinChangeKhr: 10,
   goldMinChangeUsd: 50,
-  oilMinChangeUsd: 1,
+  oilMinChangeUsd: 5,
   fuelMinChangeKhr: 1,
   soundEnabled: true,
   telegramChatId: '',

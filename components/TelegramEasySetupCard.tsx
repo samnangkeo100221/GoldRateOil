@@ -32,6 +32,9 @@ export interface TelegramServerStatus {
   totalSentCount: number;
   envPersistent: boolean;
   schedulerRunning: boolean;
+  acledaStepKhr?: number;
+  forexStepKhr?: number;
+  khFuelStepKhr?: number;
   goldStepUsd?: number;
   goldExtremeStepUsd?: number;
   oilStepUsd?: number;

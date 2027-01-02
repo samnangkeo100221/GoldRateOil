@@ -748,10 +748,12 @@ async function runAutoCheckCore(options: {
   chatId?: string;
   dryRun?: boolean;
   force?: boolean;
+  includePreview?: boolean;
 }) {
   const store = getTelegramStore();
   const dryRun = Boolean(options.dryRun);
   const force = Boolean(options.force);
+  const includePreview = Boolean(options.includePreview);
 
   const creds = resolveTelegramCredentials();
   const botToken = creds.botToken;
@@ -830,9 +832,9 @@ async function runAutoCheckCore(options: {
 
     messages.push({topic: 'summary', urgency: 'NORMAL'});
   } else {
-    // 1. FOREX: ACLEDA/NBC >= acledaStepKhr (default 1៛), International Forex >= forexStepKhr (default 5៛)
+    // 1. FOREX: ACLEDA/NBC >= acledaStepKhr (default 1៛), International Forex >= forexStepKhr (default 10៛)
     const acledaStep = store.acledaStepKhr || FOREX_MIN_CHANGE_KHR;
-    const forexStep = store.forexStepKhr || 5;
+    const forexStep = store.forexStepKhr || 10;
     const fxChangedLabels: string[] = [];
     if (fx.acledaBuy !== null) {
       if (typeof prev.acledaBuy !== 'number') {
@@ -904,9 +906,9 @@ async function runAutoCheckCore(options: {
       }
     }
 
-    // 3. OIL / FUEL: standard delta & EXTREME volatility ($/bbl OR Brent %)
-    const oilStep = store.oilStepUsd;
-    const oilExtreme = store.oilExtremeStepUsd;
+    // 3. OIL / FUEL: standard delta (>= $5/bbl default) & EXTREME volatility ($/bbl OR Brent %)
+    const oilStep = store.oilStepUsd || 5;
+    const oilExtreme = store.oilExtremeStepUsd || 10;
     const oilExtremePct = store.oilExtremePct;
     const oilDiffs: string[] = [];
     let isOilExtreme = false;
@@ -946,9 +948,10 @@ async function runAutoCheckCore(options: {
       next.wti = oil.wti;
     }
 
-    // Daily Brent % surge/drop alert (30-min cooldown)
+    // Daily Brent % surge/drop alert (disabled by default when oilExtremePct === 0 so ±$5 rule applies strictly)
     if (
       !isOilExtreme &&
+      oilExtremePct > 0 &&
       typeof oil.brentChangePct === 'number' &&
       Math.abs(oil.brentChangePct) >= oilExtremePct &&
       nowMs - store.lastExtremeOilAt >= EXTREME_PCT_COOLDOWN_MS
@@ -962,27 +965,40 @@ async function runAutoCheckCore(options: {
     }
 
     const khFuelStep = store.khFuelStepKhr || KH_FUEL_MIN_CHANGE_KHR;
-    const sameMocAnnouncement = Boolean(
+    const sameMocUrl = Boolean(
       oil.mocAnnouncementUrl &&
         prev.mocAnnouncementUrl &&
         oil.mocAnnouncementUrl === prev.mocAnnouncementUrl
     );
+    const sameMocPeriod = Boolean(
+      oil.khAsOf &&
+        prev.mocEffectivePeriod &&
+        oil.khAsOf.trim() === prev.mocEffectivePeriod.trim()
+    );
+    const sameMocCycle = sameMocUrl || sameMocPeriod;
+    const isNewMocCycle = Boolean(
+      (oil.mocAnnouncementUrl &&
+        prev.mocAnnouncementUrl &&
+        oil.mocAnnouncementUrl !== prev.mocAnnouncementUrl) ||
+        (oil.khAsOf &&
+          prev.mocEffectivePeriod &&
+          oil.khAsOf.trim() !== prev.mocEffectivePeriod.trim())
+    );
     const isCacheVersionUpgrade =
-      sameMocAnnouncement &&
+      sameMocCycle &&
       typeof oil.cacheVersion === 'number' &&
       oil.cacheVersion > (prev.mocCacheVersion ?? 0);
-    // Only alert on Cambodia MoC retail fuel changes when MoC actually publishes a NEW
-    // announcement URL (prevents noisy OCR bounce like 4300 -> 4100 -> 4300 on the same notice).
-    // When cacheVersion upgrades (e.g. switching to gemini-helium OCR v5), silently refresh baseline.
-    const canAlertKhFuel = !sameMocAnnouncement && !isCacheVersionUpgrade;
+    // Only alert on Cambodia MoC retail fuel changes when MoC publishes a NEW 10-day
+    // announcement cycle (new URL or new effective period), preventing bounce inside the same cycle.
+    const canAlertKhFuel = !sameMocCycle && !isCacheVersionUpgrade && isNewMocCycle;
 
     if (oil.khEa92 !== null) {
       if (typeof prev.khEa92 !== 'number' || isCacheVersionUpgrade) {
         next.khEa92 = oil.khEa92;
       } else if (canAlertKhFuel && isDiff(oil.khEa92, prev.khEa92, khFuelStep)) {
-        oilDiffs.push(`សាំង EA92: ${fmtDelta(prev.khEa92, oil.khEa92, 0, '៛')}`);
+        oilDiffs.push(`សាំង EA92 (MoC ជុំ 10 ថ្ងៃថ្មី): ${fmtDelta(prev.khEa92, oil.khEa92, 0, '៛')}`);
         next.khEa92 = oil.khEa92;
-      } else if (sameMocAnnouncement) {
+      } else if (sameMocCycle) {
         next.khEa92 = prev.khEa92;
       }
     }
@@ -990,9 +1006,9 @@ async function runAutoCheckCore(options: {
       if (typeof prev.khEa95 !== 'number' || isCacheVersionUpgrade) {
         next.khEa95 = oil.khEa95;
       } else if (canAlertKhFuel && isDiff(oil.khEa95, prev.khEa95, khFuelStep)) {
-        oilDiffs.push(`សាំង EA95: ${fmtDelta(prev.khEa95, oil.khEa95, 0, '៛')}`);
+        oilDiffs.push(`សាំង EA95 (MoC ជុំ 10 ថ្ងៃថ្មី): ${fmtDelta(prev.khEa95, oil.khEa95, 0, '៛')}`);
         next.khEa95 = oil.khEa95;
-      } else if (sameMocAnnouncement) {
+      } else if (sameMocCycle) {
         next.khEa95 = prev.khEa95;
       }
     }
@@ -1000,9 +1016,9 @@ async function runAutoCheckCore(options: {
       if (typeof prev.khDiesel !== 'number' || isCacheVersionUpgrade) {
         next.khDiesel = oil.khDiesel;
       } else if (canAlertKhFuel && isDiff(oil.khDiesel, prev.khDiesel, khFuelStep)) {
-        oilDiffs.push(`ម៉ាស៊ូត: ${fmtDelta(prev.khDiesel, oil.khDiesel, 0, '៛')}`);
+        oilDiffs.push(`ម៉ាស៊ូត (MoC ជុំ 10 ថ្ងៃថ្មី): ${fmtDelta(prev.khDiesel, oil.khDiesel, 0, '៛')}`);
         next.khDiesel = oil.khDiesel;
-      } else if (sameMocAnnouncement) {
+      } else if (sameMocCycle) {
         next.khDiesel = prev.khDiesel;
       }
     }
@@ -1077,11 +1093,8 @@ async function runAutoCheckCore(options: {
   );
 
   let newsItemsForReport: TelegramNewsEntry[] = [];
-  if (messages.length > 0 || !dryRun) {
-    // Only fetch news on live runs or when a message is being previewed
-    if (messages.length > 0) {
-      newsItemsForReport = await fetchLiveNewsForReport();
-    }
+  if (messages.length > 0 || (dryRun && includePreview)) {
+    newsItemsForReport = await fetchLiveNewsForReport();
   }
 
   const specialEvents = detectHybridSpecialEvents({
@@ -1159,9 +1172,10 @@ async function runAutoCheckCore(options: {
     text: string;
     markdown: string;
   }> = [];
-  if (messages.length > 0) {
+  if (messages.length > 0 || (dryRun && includePreview)) {
     const isSummaryOnly =
-      messages.length === 1 && messages[0].topic === 'summary';
+      messages.length === 0 ||
+      (messages.length === 1 && messages[0].topic === 'summary');
 
     const updatedAssets: TelegramAssetKey[] = [];
     if (!isSummaryOnly) {
@@ -1350,11 +1364,18 @@ startTelegramBackgroundScheduler(async () => {
 
 async function handleAutoCheck(
   req: NextRequest,
-  body: {prevState?: AutoCheckState; chatId?: string; dryRun?: boolean; force?: boolean}
+  body: {
+    prevState?: AutoCheckState;
+    chatId?: string;
+    dryRun?: boolean;
+    force?: boolean;
+    includePreview?: boolean;
+  }
 ) {
   const sp = new URL(req.url).searchParams;
   const dryRun = body.dryRun ?? sp.get('dryRun') === '1';
   const force = body.force ?? sp.get('force') === '1';
+  const includePreview = body.includePreview ?? sp.get('includePreview') === '1';
   const customChatId =
     typeof body.chatId === 'string' && body.chatId.trim()
       ? body.chatId.trim()
@@ -1381,6 +1402,7 @@ async function handleAutoCheck(
     chatId: customChatId,
     dryRun,
     force,
+    includePreview,
   });
 
   return NextResponse.json(result.payload, {status: result.status});

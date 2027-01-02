@@ -123,13 +123,13 @@ export function getTelegramStore(): TelegramRuntimeStore {
       checkInFlight: false,
       schedulerRunner: null,
       acledaStepKhr: 1,
-      forexStepKhr: 5,
+      forexStepKhr: 10,
       khFuelStepKhr: 1,
       goldStepUsd: 50,
       goldExtremeStepUsd: 100,
-      oilStepUsd: 1,
-      oilExtremeStepUsd: 3,
-      oilExtremePct: 3,
+      oilStepUsd: 5,
+      oilExtremeStepUsd: 10,
+      oilExtremePct: 0,
       lastExtremeGoldAt: 0,
       lastExtremeOilAt: 0,
     };
@@ -249,7 +249,7 @@ export function setTelegramRuntimeConfig(params: {
     store.oilExtremeStepUsd = Math.max(0.5, Math.min(50, params.oilExtremeStepUsd));
   }
   if (typeof params.oilExtremePct === 'number' && Number.isFinite(params.oilExtremePct)) {
-    store.oilExtremePct = Math.max(1, Math.min(20, params.oilExtremePct));
+    store.oilExtremePct = Math.max(0, Math.min(20, params.oilExtremePct));
   }
 
   if (typeof params.serverAutoEnabled === 'boolean') {

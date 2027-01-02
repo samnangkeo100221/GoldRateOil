@@ -14,6 +14,11 @@ import {
   Server,
 } from 'lucide-react';
 import type {TelegramServerStatus} from '@/components/TelegramEasySetupCard';
+import {
+  DEFAULT_ALERT_THRESHOLDS,
+  buildAppPingerAppsScript,
+  buildStandaloneAppsScript,
+} from '@/lib/alert-thresholds';
 
 interface AutoCheckResponse {
   ok: boolean;
@@ -44,20 +49,38 @@ export default function TelegramServerAutoCard({
   const [savingRules, setSavingRules] = useState(false);
   const [result, setResult] = useState<string>('');
   const [showScript, setShowScript] = useState(false);
+  const [scriptMode, setScriptMode] = useState<'standalone' | 'pinger'>(
+    'standalone'
+  );
+  const [acledaStep, setAcledaStep] = useState<string>(
+    String(serverStatus?.acledaStepKhr ?? DEFAULT_ALERT_THRESHOLDS.acledaStepKhr)
+  );
+  const [forexStep, setForexStep] = useState<string>(
+    String(serverStatus?.forexStepKhr ?? DEFAULT_ALERT_THRESHOLDS.forexStepKhr)
+  );
+  const [khFuelStep, setKhFuelStep] = useState<string>(
+    String(serverStatus?.khFuelStepKhr ?? DEFAULT_ALERT_THRESHOLDS.khFuelStepKhr)
+  );
   const [goldStep, setGoldStep] = useState<string>(
-    String(serverStatus?.goldStepUsd ?? 50)
+    String(serverStatus?.goldStepUsd ?? DEFAULT_ALERT_THRESHOLDS.goldStepUsd)
   );
   const [goldExtreme, setGoldExtreme] = useState<string>(
-    String(serverStatus?.goldExtremeStepUsd ?? 100)
+    String(
+      serverStatus?.goldExtremeStepUsd ??
+        DEFAULT_ALERT_THRESHOLDS.goldExtremeStepUsd
+    )
   );
   const [oilStep, setOilStep] = useState<string>(
-    String(serverStatus?.oilStepUsd ?? 1)
+    String(serverStatus?.oilStepUsd ?? DEFAULT_ALERT_THRESHOLDS.oilStepUsd)
   );
   const [oilExtreme, setOilExtreme] = useState<string>(
-    String(serverStatus?.oilExtremeStepUsd ?? 3)
+    String(
+      serverStatus?.oilExtremeStepUsd ??
+        DEFAULT_ALERT_THRESHOLDS.oilExtremeStepUsd
+    )
   );
   const [oilExtremePct, setOilExtremePct] = useState<string>(
-    String(serverStatus?.oilExtremePct ?? 3)
+    String(serverStatus?.oilExtremePct ?? DEFAULT_ALERT_THRESHOLDS.oilExtremePct)
   );
 
   const rawOrigin =
@@ -70,34 +93,23 @@ export default function TelegramServerAutoCard({
     ? `${publicOrigin}/api/telegram/auto-check`
     : '/api/telegram/auto-check';
 
-  const appsScriptSnippet = `// Paste into script.google.com -> Run setupTrigger() once
-const APP_CHECK_URL = '${endpointUrl}';
-const STATE_KEY = 'TG_AUTO_STATE_V1';
+  const currentRuleConfig = {
+    acledaStepKhr: Math.max(1, Number(acledaStep) || DEFAULT_ALERT_THRESHOLDS.acledaStepKhr),
+    forexStepKhr: Math.max(1, Number(forexStep) || DEFAULT_ALERT_THRESHOLDS.forexStepKhr),
+    khFuelStepKhr: Math.max(1, Number(khFuelStep) || DEFAULT_ALERT_THRESHOLDS.khFuelStepKhr),
+    goldStepUsd: Math.max(5, Number(goldStep) || DEFAULT_ALERT_THRESHOLDS.goldStepUsd),
+    goldExtremeStepUsd: Math.max(10, Number(goldExtreme) || DEFAULT_ALERT_THRESHOLDS.goldExtremeStepUsd),
+    oilStepUsd: Math.max(0.2, Number(oilStep) || DEFAULT_ALERT_THRESHOLDS.oilStepUsd),
+    oilExtremeStepUsd: Math.max(0.5, Number(oilExtreme) || DEFAULT_ALERT_THRESHOLDS.oilExtremeStepUsd),
+    oilExtremePct: Number.isFinite(Number(oilExtremePct))
+      ? Math.max(0, Number(oilExtremePct))
+      : DEFAULT_ALERT_THRESHOLDS.oilExtremePct,
+  };
 
-function pingAppTelegram() {
-  const props = PropertiesService.getScriptProperties();
-  const prevRaw = props.getProperty(STATE_KEY);
-  const payload = prevRaw ? { prevState: JSON.parse(prevRaw) } : {};
-  const res = UrlFetchApp.fetch(APP_CHECK_URL, {
-    method: 'post',
-    contentType: 'application/json',
-    payload: JSON.stringify(payload),
-    muteHttpExceptions: true,
-  });
-  if (res.getResponseCode() === 200) {
-    const data = JSON.parse(res.getContentText());
-    if (data && data.ok && data.state) {
-      props.setProperty(STATE_KEY, JSON.stringify(data.state));
-    }
-  }
-}
-
-function setupTrigger() {
-  ScriptApp.getProjectTriggers().forEach(t => {
-    if (t.getHandlerFunction() === 'pingAppTelegram') ScriptApp.deleteTrigger(t);
-  });
-  ScriptApp.newTrigger('pingAppTelegram').timeBased().everyMinutes(1).create();
-}`;
+  const appsScriptSnippet =
+    scriptMode === 'standalone'
+      ? buildStandaloneAppsScript(currentRuleConfig, endpointUrl)
+      : buildAppPingerAppsScript(endpointUrl);
 
   const copyText = async (text: string, key: 'url' | 'script') => {
     try {
@@ -159,11 +171,14 @@ function setupTrigger() {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          goldStepUsd: Math.max(5, Number(goldStep) || 50),
-          goldExtremeStepUsd: Math.max(10, Number(goldExtreme) || 100),
-          oilStepUsd: Math.max(0.2, Number(oilStep) || 1),
-          oilExtremeStepUsd: Math.max(0.5, Number(oilExtreme) || 3),
-          oilExtremePct: Math.max(1, Number(oilExtremePct) || 3),
+          acledaStepKhr: currentRuleConfig.acledaStepKhr,
+          forexStepKhr: currentRuleConfig.forexStepKhr,
+          khFuelStepKhr: currentRuleConfig.khFuelStepKhr,
+          goldStepUsd: currentRuleConfig.goldStepUsd,
+          goldExtremeStepUsd: currentRuleConfig.goldExtremeStepUsd,
+          oilStepUsd: currentRuleConfig.oilStepUsd,
+          oilExtremeStepUsd: currentRuleConfig.oilExtremeStepUsd,
+          oilExtremePct: currentRuleConfig.oilExtremePct,
         }),
       });
       const json = (await resp.json()) as {
@@ -173,7 +188,7 @@ function setupTrigger() {
       if (resp.ok && json.ok) {
         if (onStatusUpdate) onStatusUpdate(json as TelegramServerStatus);
         setResult(
-          `✅ បានរក្សាទុកកម្រិតប្រកាសអាសន្ន៖ មាស ±$${json.goldStepUsd}/±$${json.goldExtremeStepUsd} · ប្រេង ±$${json.oilStepUsd}/±$${json.oilExtremeStepUsd} (${json.oilExtremePct}%)`
+          `✅ បានរក្សាទុកលក្ខខណ្ឌ៖ ACLEDA ≥${json.acledaStepKhr ?? 1}៛ · Forex ≥${json.forexStepKhr ?? 10}៛ · មាស ≥$${json.goldStepUsd ?? 50} · ប្រេងខ្មែរ ≥${json.khFuelStepKhr ?? 1}៛ · ប្រេងពិភពលោក ≥$${json.oilStepUsd ?? 5}`
         );
       } else {
         setResult(`❌ ${json.error || 'សូមចូលគណនី Google (Owner) ជាមុន'}`);
@@ -304,9 +319,31 @@ function setupTrigger() {
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
           <label className="space-y-0.5">
-            <span className="text-slate-400 block">មាសធម្មតា ($/oz)</span>
+            <span className="text-slate-300 block">អេស៊ីលីដា ACLEDA (≥៛)</span>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={acledaStep}
+              onChange={(e) => setAcledaStep(e.target.value)}
+              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <span className="text-slate-300 block">Forex USD/KHR (≥៛)</span>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={forexStep}
+              onChange={(e) => setForexStep(e.target.value)}
+              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <span className="text-slate-300 block">មាស Forex (≥$/oz)</span>
             <input
               type="number"
               min={5}
@@ -317,7 +354,29 @@ function setupTrigger() {
             />
           </label>
           <label className="space-y-0.5">
-            <span className="text-rose-300 block">មាសខ្លាំង 🚨 ($/oz)</span>
+            <span className="text-slate-300 block">ប្រេងកម្ពុជា សាំង/ម៉ាស៊ូត (≥៛)</span>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={khFuelStep}
+              onChange={(e) => setKhFuelStep(e.target.value)}
+              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <span className="text-slate-300 block">ប្រេងអន្តរជាតិ (≥$/bbl)</span>
+            <input
+              type="number"
+              min={0.5}
+              step={0.5}
+              value={oilStep}
+              onChange={(e) => setOilStep(e.target.value)}
+              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <span className="text-rose-300 block">មាសខ្លាំង (≥$/oz)</span>
             <input
               type="number"
               min={10}
@@ -328,32 +387,21 @@ function setupTrigger() {
             />
           </label>
           <label className="space-y-0.5">
-            <span className="text-slate-400 block">ប្រេងធម្មតា ($/bbl)</span>
+            <span className="text-rose-300 block">ប្រេងខ្លាំង (≥$/bbl)</span>
             <input
               type="number"
-              min={0.2}
-              step={0.2}
-              value={oilStep}
-              onChange={(e) => setOilStep(e.target.value)}
-              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-slate-100"
-            />
-          </label>
-          <label className="space-y-0.5">
-            <span className="text-rose-300 block">ប្រេងខ្លាំង 🚨 ($/bbl)</span>
-            <input
-              type="number"
-              min={0.5}
-              step={0.5}
+              min={1}
+              step={1}
               value={oilExtreme}
               onChange={(e) => setOilExtreme(e.target.value)}
               className="w-full rounded border border-rose-500/40 bg-slate-950 px-2 py-1 font-mono text-rose-200"
             />
           </label>
-          <label className="space-y-0.5 col-span-2 sm:col-span-1">
-            <span className="text-rose-300 block">Brent ថ្ងៃនេះ (±%)</span>
+          <label className="space-y-0.5">
+            <span className="text-rose-300 block">Brent ថ្ងៃនេះ (±%, 0=បិទ)</span>
             <input
               type="number"
-              min={1}
+              min={0}
               step={0.5}
               value={oilExtremePct}
               onChange={(e) => setOilExtremePct(e.target.value)}
@@ -436,13 +484,34 @@ function setupTrigger() {
         </div>
       )}
 
-      {/* Copyable Apps Script Pinger (collapsed by default for simplicity) */}
+      {/* Copyable Apps Script (Standalone 24/7 or Server Pinger) */}
       {showScript && (
-        <div className="space-y-1.5 pt-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold text-slate-200">
-              កូដ Google Apps Script (ហៅរៀងរាល់ ១ នាទី + រក្សាគោលមាស &gt;$50/oz)
-            </span>
+        <div className="space-y-2 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1 rounded-lg bg-slate-900 border border-slate-700 p-0.5">
+              <button
+                type="button"
+                onClick={() => setScriptMode('standalone')}
+                className={`px-2.5 py-1 rounded-md text-[10px] font-semibold cursor-pointer transition-colors ${
+                  scriptMode === 'standalone'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                កូដ V10.5 ពេញលេញ (រក្សាមុខងារចាស់ទាំងអស់)
+              </button>
+              <button
+                type="button"
+                onClick={() => setScriptMode('pinger')}
+                className={`px-2.5 py-1 rounded-md text-[10px] font-semibold cursor-pointer transition-colors ${
+                  scriptMode === 'pinger'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Pinger (ហៅ App API)
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => void copyText(appsScriptSnippet, 'script')}
@@ -456,7 +525,12 @@ function setupTrigger() {
               Copy Script
             </button>
           </div>
-          <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-[10px] leading-relaxed text-sky-200">
+          <p className="text-[11px] text-slate-300 leading-relaxed">
+            {scriptMode === 'standalone'
+              ? `លក្ខខណ្ឌ V10.5៖ ACLEDA ទិញ/លក់ ≥${currentRuleConfig.acledaStepKhr}៛ · Forex ≥${currentRuleConfig.forexStepKhr}៛ · មាស ≥$${currentRuleConfig.goldStepUsd}/oz · ប្រេង MoC ជុំ 10 ថ្ងៃ · ប្រេងអន្តរជាតិ Brent/WTI ≥$${currentRuleConfig.oilStepUsd}/bbl`
+              : 'កូដខ្លីសម្រាប់ Ping មក /api/telegram/auto-check រៀងរាល់ ១ នាទី។'}
+          </p>
+          <pre className="max-h-96 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-[10px] leading-relaxed text-sky-200">
             {appsScriptSnippet}
           </pre>
         </div>
