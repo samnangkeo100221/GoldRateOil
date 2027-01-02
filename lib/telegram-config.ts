@@ -109,7 +109,7 @@ export function getTelegramStore(): TelegramRuntimeStore {
       botToken: '',
       chatId: '',
       botUsername: null,
-      serverAutoEnabled: true,
+      serverAutoEnabled: false,
       checkIntervalSec: 60,
       lastCheckedAt: null,
       lastSentAt: null,

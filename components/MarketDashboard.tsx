@@ -73,6 +73,7 @@ import IctFvgAutoSignalPanel from '@/components/IctFvgAutoSignalPanel';
 import IctTechnicalInsightsSection from '@/components/IctTechnicalInsightsSection';
 import HistoricalPriceChart from '@/components/HistoricalPriceChart';
 import GoldTrendChart from '@/components/GoldTrendChart';
+import GoldForexChart from '@/components/GoldForexChart';
 import MacroNewsTicker from '@/components/MacroNewsTicker';
 import LivePriceTickerBar from '@/components/LivePriceTickerBar';
 import TelegramServerAutoCard from '@/components/TelegramServerAutoCard';
@@ -4793,6 +4794,12 @@ export default function MarketDashboard() {
                   />
                 </div>
                 <div className="lg:col-span-2 space-y-5">
+                  <GoldForexChart
+                    locale={state.language === 'en' ? 'en' : 'km'}
+                    defaultTf="H1"
+                    goldPremiumPerTael={state.khGoldPremiumPerTael}
+                    usdKhrOverride={effectiveUsdKhr}
+                  />
                   <GoldTrendChart
                     defaultInterval="1w"
                     defaultView="both"

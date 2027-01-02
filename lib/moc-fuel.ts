@@ -237,6 +237,10 @@ function persistCache(cache: MocDiskCache): void {
   }
 }
 
+export function getLastVerifiedMocFuelEntry(): MocFuelEntry | null {
+  return getCache().entry;
+}
+
 async function fetchWithTimeout(
   url: string,
   timeoutMs = 7000
@@ -297,7 +301,40 @@ export async function fetchVerifiedMocFuelPrices(options?: {
           // try next URL
         }
       }
-      if (!homeHtml) return cache.entry;
+      if (!homeHtml) {
+        if (cache.entry) return cache.entry;
+        if (
+          options?.seedCacheVersion === MOC_CACHE_VERSION &&
+          typeof options.seedEa92 === 'number' &&
+          options.seedEa92 >= 2000 &&
+          typeof options.seedDiesel === 'number' &&
+          options.seedDiesel >= 2000
+        ) {
+          const seedEa95Valid =
+            typeof options.seedEa95 === 'number' &&
+            options.seedEa95 > options.seedEa92 &&
+            options.seedEa95 <= 13000;
+          return {
+            cacheVersion: MOC_CACHE_VERSION,
+            announcementUrl: options.seedAnnouncementUrl || '',
+            imageUrl: '',
+            effectivePeriod: options.seedEffectivePeriod || null,
+            publishedDate: null,
+            gasolineEa92: Math.round(options.seedEa92),
+            gasolineEa92Usd: null,
+            gasolineEa95: seedEa95Valid ? Math.round(options.seedEa95!) : null,
+            ea95Verified: seedEa95Valid,
+            diesel: Math.round(options.seedDiesel),
+            dieselUsd: null,
+            exchangeRateKhr: null,
+            verifiedByUsdFormula: false,
+            source: 'ក្រសួងពាណិជ្ជកម្ម (MOC)',
+            fetchedAt: now,
+            synthetic: false,
+          };
+        }
+        return null;
+      }
 
       const unesc = homeHtml.replace(/\\"/g, '"');
       const announceRegex =

@@ -9,6 +9,8 @@ export interface HistoryPoint {
   goldOz: number | null;
   usdKhr: number | null;
   dxy: number | null;
+  brent: number | null;
+  wti: number | null;
 }
 
 const RANGE_MAP: Record<
@@ -110,15 +112,19 @@ export async function GET(req: NextRequest) {
     rawRange in RANGE_MAP ? (rawRange as HistoryRange) : '3m';
   const cfg = RANGE_MAP[range];
 
-  const [goldRes, fxRes, dxyRes] = await Promise.allSettled([
+  const [goldRes, fxRes, dxyRes, brentRes, wtiRes] = await Promise.allSettled([
     fetchYahooSeries('GC=F', cfg.yfRange, cfg.yfInterval, 1000),
     fetchYahooSeries('KHR=X', cfg.yfRange, cfg.yfInterval, 3500),
     fetchYahooSeries('DX-Y.NYB', cfg.yfRange, cfg.yfInterval, 70),
+    fetchYahooSeries('BZ=F', cfg.yfRange, cfg.yfInterval, 20),
+    fetchYahooSeries('CL=F', cfg.yfRange, cfg.yfInterval, 20),
   ]);
 
   const goldArr = goldRes.status === 'fulfilled' ? goldRes.value : [];
   const fxArr = fxRes.status === 'fulfilled' ? fxRes.value : [];
   const dxyArr = dxyRes.status === 'fulfilled' ? dxyRes.value : [];
+  const brentArr = brentRes.status === 'fulfilled' ? brentRes.value : [];
+  const wtiArr = wtiRes.status === 'fulfilled' ? wtiRes.value : [];
 
   const merged = new Map<string, HistoryPoint>();
 
@@ -133,6 +139,8 @@ export async function GET(req: NextRequest) {
         goldOz: null,
         usdKhr: null,
         dxy: null,
+        brent: null,
+        wti: null,
       };
       merged.set(key, existing);
     }
@@ -148,6 +156,12 @@ export async function GET(req: NextRequest) {
   for (const pt of dxyArr) {
     ensure(pt.ts).dxy = pt.close;
   }
+  for (const pt of brentArr) {
+    ensure(pt.ts).brent = pt.close;
+  }
+  for (const pt of wtiArr) {
+    ensure(pt.ts).wti = pt.close;
+  }
 
   const points = Array.from(merged.values()).sort((a, b) =>
     a.dateKey.localeCompare(b.dateKey)
@@ -157,6 +171,8 @@ export async function GET(req: NextRequest) {
   let lastGold: number | null = null;
   let lastFx: number | null = null;
   let lastDxy: number | null = null;
+  let lastBrent: number | null = null;
+  let lastWti: number | null = null;
   for (const p of points) {
     if (p.goldOz !== null) lastGold = p.goldOz;
     else if (lastGold !== null) p.goldOz = lastGold;
@@ -166,6 +182,12 @@ export async function GET(req: NextRequest) {
 
     if (p.dxy !== null) lastDxy = p.dxy;
     else if (lastDxy !== null) p.dxy = lastDxy;
+
+    if (p.brent !== null) lastBrent = p.brent;
+    else if (lastBrent !== null) p.brent = lastBrent;
+
+    if (p.wti !== null) lastWti = p.wti;
+    else if (lastWti !== null) p.wti = lastWti;
   }
 
   return NextResponse.json({
@@ -175,12 +197,16 @@ export async function GET(req: NextRequest) {
       gold: goldArr.length > 0 ? 'Yahoo Finance COMEX Gold (GC=F)' : 'NO_DATA',
       usdKhr: fxArr.length > 0 ? 'Yahoo Finance USD/KHR (KHR=X)' : 'NO_DATA',
       dxy: dxyArr.length > 0 ? 'Yahoo Finance DXY (DX-Y.NYB)' : 'NO_DATA',
+      brent: brentArr.length > 0 ? 'Yahoo Finance Brent (BZ=F)' : 'NO_DATA',
+      wti: wtiArr.length > 0 ? 'Yahoo Finance WTI (CL=F)' : 'NO_DATA',
     },
     counts: {
       total: points.length,
       gold: goldArr.length,
       usdKhr: fxArr.length,
       dxy: dxyArr.length,
+      brent: brentArr.length,
+      wti: wtiArr.length,
     },
     fetchedAt: new Date().toISOString(),
     points,

@@ -411,15 +411,15 @@ export default function TelegramServerAutoCard({
         </div>
       </div>
 
-      {/* Easy 24/7 Instructions */}
+      {/* Google Apps Script ONLY Instructions */}
       <div className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-3 space-y-2 text-slate-200 leading-relaxed">
         <div className="font-semibold text-sky-300 flex items-center gap-1.5">
           <Clock className="h-3.5 w-3.5" />
-          <span>របៀបដំណើរការស្វ័យប្រវត្តិ (Server Auto-Send / Google Apps Script)</span>
+          <span>ផ្ញើ Telegram តាម Google Apps Script តែមួយគត់ (គ្មានសារស្ទួន!)</span>
         </div>
         <ol className="list-decimal list-inside space-y-1 text-[11px] text-slate-300">
-          <li>បើក <strong>Server Auto: ON</strong> ខាងលើ ដើម្បីឱ្យ Server ពិនិត្យតម្លៃមាស/អត្រា/ប្រេង រៀងរាល់ 60 វិនាទី។</li>
-          <li>បើចង់ហៅផ្ទាល់ពី Google Apps Script សូមចុច <strong>Copy URL</strong> ឬបើកប៊ូតុង <strong>Google Apps Script</strong> ខាងក្រោម។</li>
+          <li>ចុចប៊ូតុង <strong>កូដ Google Apps Script</strong> ខាងក្រោម ហើយ Copy យកទៅដាក់ក្នុង script.google.com។</li>
+          <li>ដំណើរការ <code className="font-mono text-emerald-300">setupTrigger()</code> ម្ដង — Apps Script នឹងផ្ញើសារមាស/អត្រា/ប្រេង និងតម្លៃគោលដៅទៅ Telegram 24/7។</li>
         </ol>
         <p className="text-[10px] text-amber-200/90">
           💡 ចំណាំ៖ ដើម្បីឱ្យដំណើរការរហូតទោះ Cloud Run Restart សូមដាក់ <code className="font-mono">TELEGRAM_BOT_TOKEN</code> និង <code className="font-mono">TELEGRAM_CHAT_ID</code> ក្នុង <strong>Settings &gt; Secrets</strong>។

@@ -10,6 +10,7 @@ import {
   Coins,
   DollarSign,
   Fuel,
+  Globe,
   Landmark,
   RefreshCw,
   ShieldAlert,
@@ -18,9 +19,13 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import {motion} from 'motion/react';
-import GoldTrendChart from '@/components/GoldTrendChart';
+import MarketChartsPanel from '@/components/MarketChartsPanel';
+import PriceAlertsCard from '@/components/PriceAlertsCard';
+import KhmerNewsFeedCard from '@/components/KhmerNewsFeedCard';
+import {AppLocale, UI_COPY} from '@/lib/i18n';
 
 const OZ_TO_TAEL = 37.5 / 31.1034768;
+const LANG_STORAGE_KEY = 'goldrateoil_lang';
 
 interface AutoCheckSnapshot {
   ok: boolean;
@@ -99,14 +104,6 @@ interface AutoCheckSnapshot {
     gold: string;
     fuel: string;
   };
-  verification?: {
-    sources?: {
-      interRate?: string;
-      gold?: string;
-      brentWti?: string;
-      khFuel?: string;
-    };
-  };
 }
 
 function DashboardSkeleton() {
@@ -114,7 +111,6 @@ function DashboardSkeleton() {
     <div
       className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
       aria-busy="true"
-      aria-label="កំពុងផ្ទុកផ្ទាំងតាមដានទីផ្សារ"
     >
       <div className="bg-[#0D253F] border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
@@ -161,19 +157,35 @@ function fmtKhr(v: number | null | undefined): string {
   return `${Math.round(v).toLocaleString('en-US')} ៛`;
 }
 
-function RsiMeter({value}: {value: number | null | undefined}) {
+function readInitialLocale(): AppLocale {
+  if (typeof window === 'undefined') return 'km';
+  try {
+    const saved = window.localStorage.getItem(LANG_STORAGE_KEY);
+    return saved === 'en' ? 'en' : 'km';
+  } catch {
+    return 'km';
+  }
+}
+
+function RsiMeter({value, locale}: {value: number | null | undefined; locale: AppLocale}) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return <span className="font-mono text-xs text-slate-400">--</span>;
   }
   const pct = Math.max(0, Math.min(100, value));
   const color =
-    value >= 70
-      ? 'bg-rose-500'
-      : value <= 30
-        ? 'bg-emerald-500'
-        : 'bg-amber-500';
+    value >= 70 ? 'bg-rose-500' : value <= 30 ? 'bg-emerald-500' : 'bg-amber-500';
   const label =
-    value >= 70 ? 'ទិញជ្រុល (OB)' : value <= 30 ? 'លក់ជ្រុល (OS)' : 'តុល្យភាព';
+    locale === 'km'
+      ? value >= 70
+        ? 'ទិញជ្រុល (OB)'
+        : value <= 30
+          ? 'លក់ជ្រុល (OS)'
+          : 'តុល្យភាព'
+      : value >= 70
+        ? 'Overbought'
+        : value <= 30
+          ? 'Oversold'
+          : 'Neutral';
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between text-[11px]">
@@ -194,9 +206,14 @@ function RsiMeter({value}: {value: number | null | undefined}) {
 
 export function MarketDashboard({
   onOpenFullWorkspace,
+  locale,
+  onToggleLocale,
 }: {
   onOpenFullWorkspace?: () => void;
+  locale: AppLocale;
+  onToggleLocale: () => void;
 }) {
+  const t = UI_COPY[locale];
   const [snapshot, setSnapshot] = useState<AutoCheckSnapshot | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -206,21 +223,19 @@ export function MarketDashboard({
   const fetchLive = useCallback(async (isManual = false) => {
     if (isManual) setRefreshing(true);
     try {
-      const resp = await fetch('/api/telegram/auto-check?dryRun=1', {
-        cache: 'no-store',
-      });
+      const resp = await fetch('/api/telegram/auto-check?dryRun=1', {cache: 'no-store'});
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const json = (await resp.json()) as AutoCheckSnapshot;
       if (!json?.ok) throw new Error('Invalid snapshot');
       setSnapshot(json);
       setError(null);
     } catch {
-      setError('មិនអាចទាញទិន្នន័យទីផ្សារផ្ទាល់បានទេ សូមចុចផ្ទុកឡើងវិញ។');
+      setError(t.loadErr);
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [t.loadErr]);
 
   useEffect(() => {
     let cancelled = false;
@@ -238,7 +253,7 @@ export function MarketDashboard({
         })
         .catch(() => {
           if (cancelled) return;
-          setError('មិនអាចទាញទិន្នន័យទីផ្សារផ្ទាល់បានទេ សូមចុចផ្ទុកឡើងវិញ។');
+          setError(UI_COPY[locale].loadErr);
         })
         .finally(() => {
           if (!cancelled) {
@@ -253,14 +268,12 @@ export function MarketDashboard({
       cancelled = true;
       window.clearInterval(id);
     };
-  }, []);
+  }, [locale]);
 
   const fx = snapshot?.current?.forex;
   const fuel = snapshot?.current?.fuel;
   const goldOz =
-    typeof snapshot?.current?.goldOz === 'number'
-      ? snapshot.current.goldOz
-      : null;
+    typeof snapshot?.current?.goldOz === 'number' ? snapshot.current.goldOz : null;
   const goldTaelUsd = goldOz !== null ? Number((goldOz * OZ_TO_TAEL).toFixed(2)) : null;
   const goldChiUsd = goldTaelUsd !== null ? Number((goldTaelUsd / 10).toFixed(2)) : null;
   const usdKhrRef = fx?.acledaSell ?? fx?.interRate ?? null;
@@ -277,6 +290,9 @@ export function MarketDashboard({
       ? fuel.brentChangePct
       : null;
 
+  const isCachedMoc = Boolean(fuel?.khSource && fuel.khSource.includes('រក្សាទុកចុងក្រោយ'));
+  const isFallbackFuel = Boolean(fuel?.khSource && /GlobalPetrolPrices/i.test(fuel.khSource));
+
   const goldA = snapshot?.analysis?.gold;
   const fxA = snapshot?.analysis?.forex;
   const fuelA = snapshot?.analysis?.fuel;
@@ -289,17 +305,17 @@ export function MarketDashboard({
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Top Header */}
       <header className="sticky top-0 z-30 bg-[#0D253F] text-white border-b border-white/10 shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-2">
           <div className="flex items-center gap-3 min-w-0">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-slate-950 shadow-sm">
               <Coins className="h-5 w-5" />
             </div>
             <div className="min-w-0">
               <h1 className="truncate text-sm sm:text-base font-bold tracking-tight">
-                GoldRateOil · តាមដានទីផ្សារ
+                {t.brandTitle}
               </h1>
-              <p className="truncate text-[11px] text-slate-300">
-                មាស · USD/KHR (ACLEDA) · ប្រេង MoC · វិភាគ ICT
+              <p className="truncate text-[11px] text-slate-300 hidden sm:block">
+                {t.brandSub}
               </p>
             </div>
           </div>
@@ -307,21 +323,30 @@ export function MarketDashboard({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={onToggleLocale}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/20 bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-xs font-bold transition-colors"
+              aria-label="Toggle language"
+            >
+              <Globe className="h-3.5 w-3.5 text-amber-300" />
+              <span>{locale === 'km' ? 'KH | EN' : 'EN | KH'}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void fetchLive(true)}
               disabled={refreshing}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/20 px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/20 px-2.5 sm:px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-60"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">អាប់ដេត</span>
+              <span className="hidden md:inline">{t.refresh}</span>
             </button>
             {onOpenFullWorkspace && (
               <button
                 type="button"
                 onClick={onOpenFullWorkspace}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 px-3 py-1.5 text-xs font-bold transition-colors shadow-sm"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 px-2.5 sm:px-3 py-1.5 text-xs font-bold transition-colors shadow-sm"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
-                <span>Telegram & AI</span>
+                <span className="hidden sm:inline">{t.workspaceBtn}</span>
               </button>
             )}
           </div>
@@ -334,7 +359,7 @@ export function MarketDashboard({
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
               <Activity className="h-3.5 w-3.5 text-emerald-500" />
-              Session: {snapshot?.analysis?.session || '--'}
+              {t.sessionLabel}: {snapshot?.analysis?.session || '--'}
             </span>
             {snapshot?.checkedAt && (
               <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 font-mono">
@@ -345,8 +370,8 @@ export function MarketDashboard({
           </div>
           {snapshot?.hybridAiQuota && (
             <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
-              AI ថ្ងៃនេះ: FX {snapshot.hybridAiQuota.fx} · មាស {snapshot.hybridAiQuota.gold} · ប្រេង{' '}
-              {snapshot.hybridAiQuota.fuel}
+              {t.aiToday}: {t.fxShort} {snapshot.hybridAiQuota.fx} · {t.goldShort}{' '}
+              {snapshot.hybridAiQuota.gold} · {t.fuelShort} {snapshot.hybridAiQuota.fuel}
             </div>
           )}
         </div>
@@ -359,7 +384,7 @@ export function MarketDashboard({
               onClick={() => void fetchLive(true)}
               className="font-semibold underline underline-offset-2 shrink-0"
             >
-              សាកល្បងម្ដងទៀត
+              {t.retry}
             </button>
           </div>
         )}
@@ -375,7 +400,7 @@ export function MarketDashboard({
           >
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                មាសអន្តរជាតិ (XAU/USD)
+                {t.cardGoldIntl}
               </span>
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400">
                 <Coins className="h-4 w-4" />
@@ -410,7 +435,7 @@ export function MarketDashboard({
               </div>
             </div>
             <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-400 truncate">
-              ប្រភព: gold-api.com / Binance / GC=F
+              {t.cardGoldSource}
             </div>
           </motion.div>
 
@@ -423,7 +448,7 @@ export function MarketDashboard({
           >
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                មាសក្នុងស្រុកកម្ពុជា
+                {t.cardGoldLocal}
               </span>
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
                 <Landmark className="h-4 w-4" />
@@ -432,11 +457,11 @@ export function MarketDashboard({
             <div className="mt-2.5">
               <div className="font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
                 {fmtMoney(goldTaelUsd)}
-                <span className="ml-1 text-xs font-normal text-slate-400">/ តម្លឹង</span>
+                <span className="ml-1 text-xs font-normal text-slate-400">{t.perTael}</span>
               </div>
               <div className="mt-1 flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
                 <span className="font-mono font-semibold tabular-nums">
-                  1 ជី ≈ {fmtMoney(goldChiUsd)}
+                  {t.oneChi} ≈ {fmtMoney(goldChiUsd)}
                 </span>
                 {goldTaelKhr !== null && (
                   <span className="font-mono text-[11px] text-slate-400">
@@ -446,7 +471,7 @@ export function MarketDashboard({
               </div>
             </div>
             <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-400">
-              គណនាតាម 37.5g / 31.1035g (10 ជី = 1 តម្លឹង)
+              {t.cardGoldFormula}
             </div>
           </motion.div>
 
@@ -459,7 +484,7 @@ export function MarketDashboard({
           >
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                USD/KHR · ACLEDA Bank
+                {t.cardFxTitle}
               </span>
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400">
                 <DollarSign className="h-4 w-4" />
@@ -467,7 +492,7 @@ export function MarketDashboard({
             </div>
             <div className="mt-2.5 space-y-1.5">
               <div className="flex items-baseline justify-between gap-2">
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">ACLEDA ទិញ/លក់</span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">{t.acledaBuySell}</span>
                 <span className="font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
                   {typeof fx?.acledaBuy === 'number' && typeof fx?.acledaSell === 'number'
                     ? `${Math.round(fx.acledaBuy).toLocaleString()} / ${Math.round(fx.acledaSell).toLocaleString()} ៛`
@@ -475,7 +500,7 @@ export function MarketDashboard({
                 </span>
               </div>
               <div className="flex items-baseline justify-between gap-2 text-xs">
-                <span className="text-slate-500 dark:text-slate-400">Forex អន្តរជាតិ</span>
+                <span className="text-slate-500 dark:text-slate-400">{t.interForex}</span>
                 <span className="font-mono font-semibold tabular-nums text-slate-700 dark:text-slate-200">
                   {typeof fx?.interRate === 'number' ? `${fx.interRate.toFixed(2)} ៛` : '--'}
                 </span>
@@ -486,7 +511,7 @@ export function MarketDashboard({
               </div>
             </div>
             <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-400 truncate">
-              {fx?.acledaAsOf ? `ACLEDA: ${fx.acledaAsOf}` : 'ប្រភព: ធនាគារ ACLEDA & KHR=X'}
+              {fx?.acledaAsOf ? `ACLEDA: ${fx.acledaAsOf}` : t.acledaSrcFallback}
             </div>
           </motion.div>
 
@@ -499,7 +524,7 @@ export function MarketDashboard({
           >
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                ប្រេងក្នុងស្រុក (MoC) & Brent
+                {t.cardFuelTitle}
               </span>
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400">
                 <Fuel className="h-4 w-4" />
@@ -507,7 +532,7 @@ export function MarketDashboard({
             </div>
             <div className="mt-2.5 space-y-1.5">
               <div className="flex items-baseline justify-between gap-2">
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">EA92 / ម៉ាស៊ូត</span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">{t.ea92Diesel}</span>
                 <span className="font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
                   {typeof fuel?.khEa92 === 'number' ? Math.round(fuel.khEa92).toLocaleString() : '--'} /{' '}
                   {typeof fuel?.khDiesel === 'number' ? Math.round(fuel.khDiesel).toLocaleString() : '--'} ៛
@@ -518,7 +543,7 @@ export function MarketDashboard({
                 <span className="truncate max-w-[160px] text-right">
                   {fuel?.ea95Verified && typeof fuel?.khEa95 === 'number'
                     ? fmtKhr(fuel.khEa95)
-                    : 'មិនមានក្នុង MoC'}
+                    : t.ea95NotInMoc}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2 text-xs">
@@ -540,8 +565,22 @@ export function MarketDashboard({
                 </span>
               </div>
             </div>
-            <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px] text-slate-400">
-              <span className="truncate">{fuel?.khSource || 'ក្រសួងពាណិជ្ជកម្ម (MOC)'}</span>
+            <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]">
+              <span
+                className={`truncate ${
+                  isCachedMoc
+                    ? 'text-amber-600 dark:text-amber-400 font-medium'
+                    : isFallbackFuel
+                      ? 'text-rose-500 dark:text-rose-400 font-medium'
+                      : 'text-slate-400'
+                }`}
+              >
+                {isCachedMoc
+                  ? `${t.lastVerifiedBadge}${fuel?.khAsOf ? ` · ${fuel.khAsOf}` : ''}`
+                  : isFallbackFuel
+                    ? `${t.fallbackBadge}: ${fuel?.khSource}`
+                    : fuel?.khSource || 'ក្រសួងពាណិជ្ជកម្ម (MOC)'}
+              </span>
               {fuel?.mocAnnouncementUrl && (
                 <a
                   href={fuel.mocAnnouncementUrl}
@@ -556,45 +595,46 @@ export function MarketDashboard({
           </motion.div>
         </div>
 
-        {/* Main Section: Recharts Gold Trend Chart + Khmer ICT Technical Analysis */}
+        {/* Main Section: Unified Interactive Charts (Gold, USD/KHR, Brent/WTI) + ICT Technical Analysis */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           <div className="lg:col-span-2">
-            <GoldTrendChart
-              defaultInterval="1w"
-              defaultView="both"
+            <MarketChartsPanel
+              locale={locale}
               usdKhrOverride={usdKhrRef}
+              acledaBuy={fx?.acledaBuy}
+              acledaSell={fx?.acledaSell}
+              khEa92={fuel?.khEa92}
+              khDiesel={fuel?.khDiesel}
+              khAsOf={fuel?.khAsOf}
             />
           </div>
 
-          {/* Khmer ICT Technical Analysis Card */}
+          {/* ICT Technical Analysis Card */}
           <motion.section
             initial={{opacity: 0, y: 8}}
             animate={{opacity: 1, y: 0}}
             transition={{duration: 0.3, delay: 0.06}}
             className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-sm flex flex-col"
           >
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <div className="flex items-center gap-2">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#0D253F]/10 dark:bg-amber-500/15 text-[#0D253F] dark:text-amber-400">
-                  <ShieldAlert className="h-4 w-4" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    វិភាគបច្ចេកទេស ICT
-                  </h2>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    គណនា Math 24/7 (0 AI Quota)
-                  </p>
-                </div>
+            <div className="flex items-center gap-2 mb-3">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#0D253F]/10 dark:bg-amber-500/15 text-[#0D253F] dark:text-amber-400">
+                <ShieldAlert className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {t.ictTitle}
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {t.ictSub}
+                </p>
               </div>
             </div>
 
-            {/* Asset Tabs */}
             <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1 mb-4">
               {([
-                {id: 'gold', label: 'មាស'},
-                {id: 'forex', label: 'អត្រា'},
-                {id: 'fuel', label: 'ប្រេង'},
+                {id: 'gold', label: t.tabGold},
+                {id: 'forex', label: t.tabForex},
+                {id: 'fuel', label: t.tabFuel},
               ] as const).map((tab) => {
                 const active = ictTab === tab.id;
                 return (
@@ -614,18 +654,17 @@ export function MarketDashboard({
               })}
             </div>
 
-            {/* Tab Content */}
             {ictTab === 'gold' && (
               <div className="space-y-3.5 text-xs flex-1">
                 <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500 dark:text-slate-400">ព្យាករណ៍ Math</span>
+                    <span className="text-slate-500 dark:text-slate-400">{t.mathForecast}</span>
                     <span className="font-bold text-slate-900 dark:text-white">
                       {goldA?.forecastLabel || '--'} ({goldA?.forecastConf ?? 0}%)
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500 dark:text-slate-400">ហានិភ័យ</span>
+                    <span className="text-slate-500 dark:text-slate-400">{t.risk}</span>
                     <span className="font-semibold">{goldA?.riskLabel || '--'}</span>
                   </div>
                   {goldA?.riskNote && (
@@ -635,26 +674,26 @@ export function MarketDashboard({
                   )}
                 </div>
 
-                <RsiMeter value={goldA?.rsi} />
+                <RsiMeter value={goldA?.rsi} locale={locale} />
 
                 <div className="rounded-xl border border-slate-200/80 dark:border-slate-700/80 p-3 space-y-1.5">
                   <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    សញ្ញា ICT / FVG ({snapshot?.analysis?.session || '--'})
+                    {t.ictSignal} ({snapshot?.analysis?.session || '--'})
                   </div>
                   <p className="font-mono text-xs text-slate-800 dark:text-slate-100 leading-relaxed">
-                    {goldA?.ictLine || 'មិនទាន់មានសញ្ញា ICT ថ្មីទេ'}
+                    {goldA?.ictLine || t.noIctSignal}
                   </p>
                 </div>
 
                 <div className="mt-auto rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/30 p-3">
-                  <div className="text-[11px] text-amber-700 dark:text-amber-300">ផែនការណែនាំ</div>
+                  <div className="text-[11px] text-amber-700 dark:text-amber-300">{t.actionPlan}</div>
                   <div className="mt-0.5 flex items-baseline justify-between gap-2">
                     <span className="font-bold text-amber-900 dark:text-amber-200">
                       {goldA?.planLabel || '--'}
                     </span>
                     {typeof goldA?.targetPrice === 'number' && (
                       <span className="font-mono text-xs text-amber-800 dark:text-amber-300">
-                        គោលដៅ: {fmtMoney(goldA.targetPrice)}
+                        {t.target}: {fmtMoney(goldA.targetPrice)}
                       </span>
                     )}
                   </div>
@@ -666,13 +705,13 @@ export function MarketDashboard({
               <div className="space-y-3.5 text-xs flex-1">
                 <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500 dark:text-slate-400">ព្យាករណ៍ Math</span>
+                    <span className="text-slate-500 dark:text-slate-400">{t.mathForecast}</span>
                     <span className="font-bold text-slate-900 dark:text-white">
                       {fxA?.forecastLabel || '--'} ({fxA?.forecastConf ?? 0}%)
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500 dark:text-slate-400">ហានិភ័យ</span>
+                    <span className="text-slate-500 dark:text-slate-400">{t.risk}</span>
                     <span className="font-semibold">{fxA?.riskLabel || '--'}</span>
                   </div>
                   {fxA?.riskNote && (
@@ -685,7 +724,7 @@ export function MarketDashboard({
                 {fxA?.acledaNote && (
                   <div className="rounded-xl border border-sky-200/80 dark:border-sky-500/30 bg-sky-50/70 dark:bg-sky-500/10 p-3">
                     <div className="text-[11px] font-semibold text-sky-700 dark:text-sky-300 mb-1">
-                      វិភាគធនាគារអេស៊ីលីដា (ACLEDA)
+                      {t.acledaAnalysis}
                     </div>
                     <p className="text-[11px] text-slate-800 dark:text-slate-200 leading-relaxed">
                       {fxA.acledaNote}
@@ -693,11 +732,11 @@ export function MarketDashboard({
                   </div>
                 )}
 
-                <RsiMeter value={fxA?.rsi} />
+                <RsiMeter value={fxA?.rsi} locale={locale} />
 
                 <div className="rounded-xl border border-slate-200/80 dark:border-slate-700/80 p-3 space-y-1">
                   <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    សញ្ញា ICT / FVG
+                    {t.ictSignal}
                   </div>
                   <p className="font-mono text-xs text-slate-800 dark:text-slate-100 leading-relaxed">
                     {fxA?.ictLine || '--'}
@@ -705,7 +744,7 @@ export function MarketDashboard({
                 </div>
 
                 <div className="mt-auto rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/30 p-3">
-                  <div className="text-[11px] text-emerald-700 dark:text-emerald-300">ណែនាំ</div>
+                  <div className="text-[11px] text-emerald-700 dark:text-emerald-300">{t.advice}</div>
                   <div className="mt-0.5 font-bold text-emerald-900 dark:text-emerald-200">
                     {fxA?.action || '--'}
                   </div>
@@ -717,13 +756,13 @@ export function MarketDashboard({
               <div className="space-y-3.5 text-xs flex-1">
                 <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500 dark:text-slate-400">ព្យាករណ៍ប្រេង</span>
+                    <span className="text-slate-500 dark:text-slate-400">{t.fuelForecast}</span>
                     <span className="font-bold text-slate-900 dark:text-white">
                       {fuelA?.forecastLabel || '--'}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500 dark:text-slate-400">ហានិភ័យ</span>
+                    <span className="text-slate-500 dark:text-slate-400">{t.risk}</span>
                     <span className="font-semibold">{fuelA?.riskLabel || '--'}</span>
                   </div>
                   {fuelA?.riskNote && (
@@ -735,24 +774,24 @@ export function MarketDashboard({
 
                 <div className="rounded-xl border border-rose-200/80 dark:border-rose-500/30 bg-rose-50/70 dark:bg-rose-500/10 p-3 space-y-1">
                   <div className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">
-                    វិភាគតម្លៃក្នុងស្រុក (MoC កម្ពុជា)
+                    {t.domesticFuelAnalysis}
                   </div>
                   <p className="text-[11px] text-slate-800 dark:text-slate-200 leading-relaxed">
-                    {fuelA?.domesticNote || 'មិនទាន់មានទិន្នន័យតម្លៃប្រេងក្នុងស្រុកទេ'}
+                    {fuelA?.domesticNote || t.noDomesticFuel}
                   </p>
                 </div>
 
                 <div className="rounded-xl border border-slate-200/80 dark:border-slate-700/80 p-3 space-y-1.5 text-[11px]">
                   <div className="flex justify-between">
-                    <span className="text-slate-500 dark:text-slate-400">សាំង EA92</span>
+                    <span className="text-slate-500 dark:text-slate-400">{t.ea92Label}</span>
                     <span className="font-mono font-semibold">{fmtKhr(fuel?.khEa92)}/L</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-500 dark:text-slate-400">ម៉ាស៊ូត</span>
+                    <span className="text-slate-500 dark:text-slate-400">{t.dieselLabel}</span>
                     <span className="font-mono font-semibold">{fmtKhr(fuel?.khDiesel)}/L</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-slate-500 dark:text-slate-400">WTI អន្តរជាតិ</span>
+                    <span className="text-slate-500 dark:text-slate-400">{t.wtiLabel}</span>
                     <span className="font-mono font-semibold">{fmtMoney(fuel?.wti)}</span>
                   </div>
                   {fuel?.khAsOf && (
@@ -766,18 +805,33 @@ export function MarketDashboard({
           </motion.section>
         </div>
 
+        {/* Price-Target Alerts (Apps Script Telegram sender) */}
+        <PriceAlertsCard
+          locale={locale}
+          values={{
+            goldOz,
+            acledaBuy: fx?.acledaBuy ?? null,
+            acledaSell: fx?.acledaSell ?? null,
+            interRate: fx?.interRate ?? null,
+            brent: fuel?.brent ?? null,
+            khEa92: fuel?.khEa92 ?? null,
+            khDiesel: fuel?.khDiesel ?? null,
+          }}
+        />
+
+        {/* Daily Cambodia & Global News + AI Summary Feed */}
+        <KhmerNewsFeedCard locale={locale} />
+
         {/* Footer */}
         <footer className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[11px] text-slate-500 dark:text-slate-400">
-          <span>
-            ទិន្នន័យផ្ទាល់ពី ACLEDA Bank · Yahoo Finance · gold-api.com · ក្រសួងពាណិជ្ជកម្ម (MOC)
-          </span>
+          <span>{t.footerSource}</span>
           {onOpenFullWorkspace && (
             <button
               type="button"
               onClick={onOpenFullWorkspace}
               className="font-semibold text-amber-600 dark:text-amber-400 hover:underline"
             >
-              បើកផ្ទាំងគ្រប់គ្រង Telegram, AI Studio & ប្រវត្តិតម្លៃពេញលេញ →
+              {t.footerOpenFull}
             </button>
           )}
         </footer>
@@ -788,6 +842,21 @@ export function MarketDashboard({
 
 export default function MarketDashboardLoader() {
   const [showFullWorkspace, setShowFullWorkspace] = useState(false);
+  const [locale, setLocale] = useState<AppLocale>(() => readInitialLocale());
+
+  const toggleLocale = () => {
+    setLocale((prev) => {
+      const next = prev === 'km' ? 'en' : 'km';
+      try {
+        window.localStorage.setItem(LANG_STORAGE_KEY, next);
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const t = UI_COPY[locale];
 
   if (showFullWorkspace) {
     return (
@@ -799,9 +868,9 @@ export default function MarketDashboardLoader() {
             className="inline-flex items-center gap-1.5 font-semibold text-amber-300 hover:text-amber-200"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>ត្រឡប់ទៅផ្ទាំងសង្ខេប & ក្រាបមាស</span>
+            <span>{t.backBtn}</span>
           </button>
-          <span className="text-[11px] text-slate-400">ផ្ទាំងកម្រិតខ្ពស់ (Telegram · AI · History)</span>
+          <span className="text-[11px] text-slate-400">{t.advancedTag}</span>
         </div>
         <FullMarketDashboard />
       </div>
@@ -809,6 +878,10 @@ export default function MarketDashboardLoader() {
   }
 
   return (
-    <MarketDashboard onOpenFullWorkspace={() => setShowFullWorkspace(true)} />
+    <MarketDashboard
+      onOpenFullWorkspace={() => setShowFullWorkspace(true)}
+      locale={locale}
+      onToggleLocale={toggleLocale}
+    />
   );
 }

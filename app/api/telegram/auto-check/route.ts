@@ -1,6 +1,10 @@
 import {NextRequest, NextResponse} from 'next/server';
 import {OHLCPoint} from '@/lib/indicators';
-import {fetchVerifiedMocFuelPrices} from '@/lib/moc-fuel';
+import {
+  fetchVerifiedMocFuelPrices,
+  getLastVerifiedMocFuelEntry,
+  MOC_CACHE_VERSION,
+} from '@/lib/moc-fuel';
 import {getGeminiQuotaStatus} from '@/lib/gemini-quota';
 import {
   buildAssetAnalysisSnapshot,
@@ -33,7 +37,6 @@ import {
   recordTelegramSendResult,
   resolveTelegramCredentials,
   savePersistedAutoCheckState,
-  startTelegramBackgroundScheduler,
 } from '@/lib/telegram-config';
 
 export type {AutoCheckState};
@@ -646,6 +649,10 @@ async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) 
     }
   }
 
+  const mocFallback =
+    mocRes.status === 'fulfilled' && mocRes.value
+      ? null
+      : getLastVerifiedMocFuelEntry();
   if (mocRes.status === 'fulfilled' && mocRes.value) {
     out.khEa92 = mocRes.value.ea92;
     out.khEa95 = mocRes.value.ea95;
@@ -656,6 +663,35 @@ async function fetchFuelLive(includeGlobal: boolean, prevState: AutoCheckState) 
     out.khSource = mocRes.value.source;
     out.khAsOf = mocRes.value.asOf;
     out.mocAnnouncementUrl = mocRes.value.announcementUrl;
+  } else if (mocFallback) {
+    out.khEa92 = mocFallback.gasolineEa92;
+    out.khEa95 = mocFallback.gasolineEa95;
+    out.ea95Verified = mocFallback.ea95Verified;
+    out.verifiedByUsdFormula = mocFallback.verifiedByUsdFormula;
+    out.cacheVersion = mocFallback.cacheVersion;
+    out.khDiesel = mocFallback.diesel;
+    out.khSource = 'ក្រសួងពាណិជ្ជកម្ម (MOC · រក្សាទុកចុងក្រោយ)';
+    out.khAsOf = mocFallback.effectivePeriod;
+    out.mocAnnouncementUrl = mocFallback.announcementUrl || null;
+  } else if (
+    prevState.mocCacheVersion === MOC_CACHE_VERSION &&
+    typeof prevState.khEa92 === 'number' &&
+    prevState.khEa92 >= 2000 &&
+    typeof prevState.khDiesel === 'number' &&
+    prevState.khDiesel >= 2000
+  ) {
+    out.khEa92 = prevState.khEa92;
+    out.khEa95 =
+      typeof prevState.khEa95 === 'number' && prevState.khEa95 > prevState.khEa92
+        ? prevState.khEa95
+        : null;
+    out.ea95Verified = Boolean(out.khEa95);
+    out.verifiedByUsdFormula = false;
+    out.cacheVersion = prevState.mocCacheVersion ?? MOC_CACHE_VERSION;
+    out.khDiesel = prevState.khDiesel;
+    out.khSource = 'ក្រសួងពាណិជ្ជកម្ម (MOC · រក្សាទុកចុងក្រោយ)';
+    out.khAsOf = prevState.mocEffectivePeriod || null;
+    out.mocAnnouncementUrl = prevState.mocAnnouncementUrl || null;
   } else {
     const [gResp, dResp] = await Promise.allSettled([
       fetchWithTimeout('https://www.globalpetrolprices.com/Cambodia/gasoline_prices/', {}, 8000),
@@ -743,17 +779,67 @@ async function isAuthorized(
   return {ok: true, isOwner: false};
 }
 
+interface PriceTargetInput {
+  id?: string;
+  asset: 'gold_oz' | 'acleda_buy' | 'acleda_sell' | 'inter_khr' | 'brent' | 'ea92' | 'diesel';
+  op: 'gte' | 'lte';
+  value: number;
+  label?: string;
+}
+
+function evaluatePriceTargets(
+  targets: PriceTargetInput[] | undefined,
+  values: {
+    goldOz: number | null;
+    acledaBuy: number | null;
+    acledaSell: number | null;
+    interRate: number | null;
+    brent: number | null;
+    khEa92: number | null;
+    khDiesel: number | null;
+  }
+): Array<{id: string; asset: string; label: string; current: number; target: number; op: 'gte' | 'lte'}> {
+  if (!Array.isArray(targets) || targets.length === 0) return [];
+  const hits: Array<{id: string; asset: string; label: string; current: number; target: number; op: 'gte' | 'lte'}> = [];
+  const map: Record<PriceTargetInput['asset'], {val: number | null; name: string}> = {
+    gold_oz: {val: values.goldOz, name: 'មាសអន្តរជាតិ (XAU/USD)'},
+    acleda_buy: {val: values.acledaBuy, name: 'ACLEDA ទិញ USD/KHR'},
+    acleda_sell: {val: values.acledaSell, name: 'ACLEDA លក់ USD/KHR'},
+    inter_khr: {val: values.interRate, name: 'Forex USD/KHR'},
+    brent: {val: values.brent, name: 'ប្រេង Brent'},
+    ea92: {val: values.khEa92, name: 'សាំង EA92 កម្ពុជា'},
+    diesel: {val: values.khDiesel, name: 'ម៉ាស៊ូតកម្ពុជា'},
+  };
+  for (const t of targets.slice(0, 20)) {
+    if (!t || !(t.asset in map) || (t.op !== 'gte' && t.op !== 'lte')) continue;
+    const targetNum = Number(t.value);
+    const cur = map[t.asset].val;
+    if (!Number.isFinite(targetNum) || typeof cur !== 'number' || !Number.isFinite(cur)) continue;
+    const hit = t.op === 'gte' ? cur >= targetNum : cur <= targetNum;
+    if (hit) {
+      hits.push({
+        id: String(t.id || `${t.asset}-${t.op}-${targetNum}`),
+        asset: t.asset,
+        label: (t.label && String(t.label).trim().slice(0, 80)) || map[t.asset].name,
+        current: cur,
+        target: targetNum,
+        op: t.op,
+      });
+    }
+  }
+  return hits;
+}
+
 async function runAutoCheckCore(options: {
   prevState?: AutoCheckState;
   chatId?: string;
   dryRun?: boolean;
   force?: boolean;
-  includePreview?: boolean;
+  targets?: PriceTargetInput[];
 }) {
   const store = getTelegramStore();
   const dryRun = Boolean(options.dryRun);
   const force = Boolean(options.force);
-  const includePreview = Boolean(options.includePreview);
 
   const creds = resolveTelegramCredentials();
   const botToken = creds.botToken;
@@ -832,9 +918,9 @@ async function runAutoCheckCore(options: {
 
     messages.push({topic: 'summary', urgency: 'NORMAL'});
   } else {
-    // 1. FOREX: ACLEDA/NBC >= acledaStepKhr (default 1៛), International Forex >= forexStepKhr (default 10៛)
+    // 1. FOREX: ACLEDA/NBC >= acledaStepKhr (default 1៛), International Forex >= forexStepKhr (default 5៛)
     const acledaStep = store.acledaStepKhr || FOREX_MIN_CHANGE_KHR;
-    const forexStep = store.forexStepKhr || 10;
+    const forexStep = store.forexStepKhr || 5;
     const fxChangedLabels: string[] = [];
     if (fx.acledaBuy !== null) {
       if (typeof prev.acledaBuy !== 'number') {
@@ -906,9 +992,9 @@ async function runAutoCheckCore(options: {
       }
     }
 
-    // 3. OIL / FUEL: standard delta (>= $5/bbl default) & EXTREME volatility ($/bbl OR Brent %)
-    const oilStep = store.oilStepUsd || 5;
-    const oilExtreme = store.oilExtremeStepUsd || 10;
+    // 3. OIL / FUEL: standard delta & EXTREME volatility ($/bbl OR Brent %)
+    const oilStep = store.oilStepUsd;
+    const oilExtreme = store.oilExtremeStepUsd;
     const oilExtremePct = store.oilExtremePct;
     const oilDiffs: string[] = [];
     let isOilExtreme = false;
@@ -948,10 +1034,9 @@ async function runAutoCheckCore(options: {
       next.wti = oil.wti;
     }
 
-    // Daily Brent % surge/drop alert (disabled by default when oilExtremePct === 0 so ±$5 rule applies strictly)
+    // Daily Brent % surge/drop alert (30-min cooldown)
     if (
       !isOilExtreme &&
-      oilExtremePct > 0 &&
       typeof oil.brentChangePct === 'number' &&
       Math.abs(oil.brentChangePct) >= oilExtremePct &&
       nowMs - store.lastExtremeOilAt >= EXTREME_PCT_COOLDOWN_MS
@@ -965,40 +1050,27 @@ async function runAutoCheckCore(options: {
     }
 
     const khFuelStep = store.khFuelStepKhr || KH_FUEL_MIN_CHANGE_KHR;
-    const sameMocUrl = Boolean(
+    const sameMocAnnouncement = Boolean(
       oil.mocAnnouncementUrl &&
         prev.mocAnnouncementUrl &&
         oil.mocAnnouncementUrl === prev.mocAnnouncementUrl
     );
-    const sameMocPeriod = Boolean(
-      oil.khAsOf &&
-        prev.mocEffectivePeriod &&
-        oil.khAsOf.trim() === prev.mocEffectivePeriod.trim()
-    );
-    const sameMocCycle = sameMocUrl || sameMocPeriod;
-    const isNewMocCycle = Boolean(
-      (oil.mocAnnouncementUrl &&
-        prev.mocAnnouncementUrl &&
-        oil.mocAnnouncementUrl !== prev.mocAnnouncementUrl) ||
-        (oil.khAsOf &&
-          prev.mocEffectivePeriod &&
-          oil.khAsOf.trim() !== prev.mocEffectivePeriod.trim())
-    );
     const isCacheVersionUpgrade =
-      sameMocCycle &&
+      sameMocAnnouncement &&
       typeof oil.cacheVersion === 'number' &&
       oil.cacheVersion > (prev.mocCacheVersion ?? 0);
-    // Only alert on Cambodia MoC retail fuel changes when MoC publishes a NEW 10-day
-    // announcement cycle (new URL or new effective period), preventing bounce inside the same cycle.
-    const canAlertKhFuel = !sameMocCycle && !isCacheVersionUpgrade && isNewMocCycle;
+    // Only alert on Cambodia MoC retail fuel changes when MoC actually publishes a NEW
+    // announcement URL (prevents noisy OCR bounce like 4300 -> 4100 -> 4300 on the same notice).
+    // When cacheVersion upgrades (e.g. switching to gemini-helium OCR v5), silently refresh baseline.
+    const canAlertKhFuel = !sameMocAnnouncement && !isCacheVersionUpgrade;
 
     if (oil.khEa92 !== null) {
       if (typeof prev.khEa92 !== 'number' || isCacheVersionUpgrade) {
         next.khEa92 = oil.khEa92;
       } else if (canAlertKhFuel && isDiff(oil.khEa92, prev.khEa92, khFuelStep)) {
-        oilDiffs.push(`សាំង EA92 (MoC ជុំ 10 ថ្ងៃថ្មី): ${fmtDelta(prev.khEa92, oil.khEa92, 0, '៛')}`);
+        oilDiffs.push(`សាំង EA92: ${fmtDelta(prev.khEa92, oil.khEa92, 0, '៛')}`);
         next.khEa92 = oil.khEa92;
-      } else if (sameMocCycle) {
+      } else if (sameMocAnnouncement) {
         next.khEa92 = prev.khEa92;
       }
     }
@@ -1006,9 +1078,9 @@ async function runAutoCheckCore(options: {
       if (typeof prev.khEa95 !== 'number' || isCacheVersionUpgrade) {
         next.khEa95 = oil.khEa95;
       } else if (canAlertKhFuel && isDiff(oil.khEa95, prev.khEa95, khFuelStep)) {
-        oilDiffs.push(`សាំង EA95 (MoC ជុំ 10 ថ្ងៃថ្មី): ${fmtDelta(prev.khEa95, oil.khEa95, 0, '៛')}`);
+        oilDiffs.push(`សាំង EA95: ${fmtDelta(prev.khEa95, oil.khEa95, 0, '៛')}`);
         next.khEa95 = oil.khEa95;
-      } else if (sameMocCycle) {
+      } else if (sameMocAnnouncement) {
         next.khEa95 = prev.khEa95;
       }
     }
@@ -1016,9 +1088,9 @@ async function runAutoCheckCore(options: {
       if (typeof prev.khDiesel !== 'number' || isCacheVersionUpgrade) {
         next.khDiesel = oil.khDiesel;
       } else if (canAlertKhFuel && isDiff(oil.khDiesel, prev.khDiesel, khFuelStep)) {
-        oilDiffs.push(`ម៉ាស៊ូត (MoC ជុំ 10 ថ្ងៃថ្មី): ${fmtDelta(prev.khDiesel, oil.khDiesel, 0, '៛')}`);
+        oilDiffs.push(`ម៉ាស៊ូត: ${fmtDelta(prev.khDiesel, oil.khDiesel, 0, '៛')}`);
         next.khDiesel = oil.khDiesel;
-      } else if (sameMocCycle) {
+      } else if (sameMocAnnouncement) {
         next.khDiesel = prev.khDiesel;
       }
     }
@@ -1093,8 +1165,11 @@ async function runAutoCheckCore(options: {
   );
 
   let newsItemsForReport: TelegramNewsEntry[] = [];
-  if (messages.length > 0 || (dryRun && includePreview)) {
-    newsItemsForReport = await fetchLiveNewsForReport();
+  if (messages.length > 0 || !dryRun) {
+    // Only fetch news on live runs or when a message is being previewed
+    if (messages.length > 0) {
+      newsItemsForReport = await fetchLiveNewsForReport();
+    }
   }
 
   const specialEvents = detectHybridSpecialEvents({
@@ -1172,10 +1247,9 @@ async function runAutoCheckCore(options: {
     text: string;
     markdown: string;
   }> = [];
-  if (messages.length > 0 || (dryRun && includePreview)) {
+  if (messages.length > 0) {
     const isSummaryOnly =
-      messages.length === 0 ||
-      (messages.length === 1 && messages[0].topic === 'summary');
+      messages.length === 1 && messages[0].topic === 'summary';
 
     const updatedAssets: TelegramAssetKey[] = [];
     if (!isSummaryOnly) {
@@ -1267,6 +1341,41 @@ async function runAutoCheckCore(options: {
     ];
   }
 
+  const targetHits = evaluatePriceTargets(options.targets, {
+    goldOz,
+    acledaBuy: fx.acledaBuy,
+    acledaSell: fx.acledaSell,
+    interRate: fx.interRate,
+    brent: oil.brent,
+    khEa92: oil.khEa92,
+    khDiesel: oil.khDiesel,
+  });
+  if (targetHits.length > 0) {
+    const alertLines = targetHits.map((h) => {
+      const arrow = h.op === 'gte' ? '≥' : '≤';
+      const unit = h.asset === 'gold_oz' || h.asset === 'brent' ? '$' : '៛';
+      const fmtVal = (v: number) =>
+        unit === '$'
+          ? `$${v.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`
+          : `${Math.round(v).toLocaleString('en-US')}៛`;
+      return `• ${h.label}: <b>${fmtVal(h.current)}</b> (${arrow} គោលដៅ ${fmtVal(h.target)})`;
+    });
+    const plain = `🎯 ដំណឹងតម្លៃដល់គោលដៅ!\n${targetHits
+      .map((h) => {
+        const arrow = h.op === 'gte' ? '>=' : '<=';
+        const unit = h.asset === 'gold_oz' || h.asset === 'brent' ? '$' : '៛';
+        return `• ${h.label}: ${h.current}${unit} (${arrow} ${h.target}${unit})`;
+      })
+      .join('\n')}`;
+    formattedMessages.push({
+      topic: 'TARGET_ALERT',
+      markdown: `🎯 *ដំណឹងតម្លៃដល់គោលដៅ\\!*\n${alertLines
+        .map((l) => l.replace(/<[^>]+>/g, '').replace(/([_*[\]()~`>#+\-=|{}.!])/g, '\\$1'))
+        .join('\n')}`,
+      text: plain,
+    });
+  }
+
   const sentResults: Array<{topic: string; ok: boolean; error?: string}> = [];
   if (!dryRun && formattedMessages.length > 0) {
     for (const msg of formattedMessages) {
@@ -1300,6 +1409,7 @@ async function runAutoCheckCore(options: {
     status: 200,
     payload: {
       ok: true,
+      triggeredTargets: targetHits,
       dryRun,
       marketsOpen: {forex: fxOpen, gold: goldOpen, fuel: fuelOpen},
       checkedAt,
@@ -1357,10 +1467,7 @@ async function runAutoCheckCore(options: {
   };
 }
 
-// Start lightweight in-process background auto-check loop (runs every 60s when server is awake)
-startTelegramBackgroundScheduler(async () => {
-  await runAutoCheckCore({dryRun: false, force: false});
-});
+// Telegram sending is managed externally by Google Apps Script ONLY (no in-process duplicate scheduler).
 
 async function handleAutoCheck(
   req: NextRequest,
@@ -1369,13 +1476,12 @@ async function handleAutoCheck(
     chatId?: string;
     dryRun?: boolean;
     force?: boolean;
-    includePreview?: boolean;
+    targets?: PriceTargetInput[];
   }
 ) {
   const sp = new URL(req.url).searchParams;
   const dryRun = body.dryRun ?? sp.get('dryRun') === '1';
   const force = body.force ?? sp.get('force') === '1';
-  const includePreview = body.includePreview ?? sp.get('includePreview') === '1';
   const customChatId =
     typeof body.chatId === 'string' && body.chatId.trim()
       ? body.chatId.trim()
@@ -1392,17 +1498,12 @@ async function handleAutoCheck(
     );
   }
 
-  // Ensure background scheduler is registered on first request
-  startTelegramBackgroundScheduler(async () => {
-    await runAutoCheckCore({dryRun: false, force: false});
-  });
-
   const result = await runAutoCheckCore({
     prevState: body.prevState,
     chatId: customChatId,
     dryRun,
     force,
-    includePreview,
+    targets: body.targets,
   });
 
   return NextResponse.json(result.payload, {status: result.status});
@@ -1419,6 +1520,7 @@ export async function POST(req: NextRequest) {
       chatId?: string;
       dryRun?: boolean;
       force?: boolean;
+      targets?: PriceTargetInput[];
     };
     return handleAutoCheck(req, body || {});
   } catch {

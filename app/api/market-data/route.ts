@@ -1,6 +1,6 @@
 import {NextRequest, NextResponse} from 'next/server';
 import {getTelegramPublicStatus} from '@/lib/telegram-config';
-import {fetchVerifiedMocFuelPrices} from '@/lib/moc-fuel';
+import {fetchVerifiedMocFuelPrices, getLastVerifiedMocFuelEntry} from '@/lib/moc-fuel';
 import {getGeminiQuotaStatus} from '@/lib/gemini-quota';
 
 export interface OHLCPoint {
@@ -639,15 +639,20 @@ export async function GET(req: NextRequest) {
       }
 
       // Priority 1: Official Ministry of Commerce Cambodia (moc.gov.kh) 10-day retail announcement
-      if (mocFuelResult.status === 'fulfilled' && mocFuelResult.value) {
-        const moc = mocFuelResult.value;
-        khGasoline = moc.gasolineEa92;
-        khGasolineSuper = moc.gasolineEa95;
-        ea95Verified = moc.ea95Verified;
-        khDiesel = moc.diesel;
-        khFuelAsOf = moc.effectivePeriod;
-        khFuelSource = 'ក្រសួងពាណិជ្ជកម្ម (MOC)';
-        mocAnnouncementUrl = moc.announcementUrl;
+      const verifiedMoc =
+        (mocFuelResult.status === 'fulfilled' && mocFuelResult.value) ||
+        getLastVerifiedMocFuelEntry();
+      if (verifiedMoc) {
+        khGasoline = verifiedMoc.gasolineEa92;
+        khGasolineSuper = verifiedMoc.gasolineEa95;
+        ea95Verified = verifiedMoc.ea95Verified;
+        khDiesel = verifiedMoc.diesel;
+        khFuelAsOf = verifiedMoc.effectivePeriod;
+        khFuelSource =
+          mocFuelResult.status === 'fulfilled' && mocFuelResult.value
+            ? 'ក្រសួងពាណិជ្ជកម្ម (MOC)'
+            : 'ក្រសួងពាណិជ្ជកម្ម (MOC · រក្សាទុកចុងក្រោយ)';
+        mocAnnouncementUrl = verifiedMoc.announcementUrl || null;
       }
 
       // Fallback 2: GlobalPetrolPrices if MOC was unavailable (never synthesize EA95 +550)
