@@ -227,9 +227,12 @@ export function buildV105AppsScript(
 
   return `/**
  * =====================================================================
- *  GoldRateOil -> Google Apps Script -> Telegram (V10.5)
+ *  GoldRateOil -> Google Apps Script -> Telegram (V10.5 Weekend-Safe)
  *  ទាញទិន្នន័យ & របាយការណ៍ V10.5 ផ្ទាល់ពីកម្មវិធី (?dryRun=1&includePreview=1)
- *  រក្សាទុកមុខងារចាស់ V10.2 ទាំងអស់ + លក្ខខណ្ឌ V10.5 ថ្មី (24/7)
+ *  - បិទការផ្ញើស្វ័យប្រវត្តិនៅចុងសប្ដាហ៍ (សៅរ៍ 04:00 -> ច័ន្ទ 04:00 ICT)
+ *    លើកលែងតែមានសេចក្ដីប្រកាសប្រេង MoC ជុំ ${mocDays} ថ្ងៃថ្មីពិតប្រាកដ
+ *  - បង្ហាញច្បាស់នៅជួរលើបំផុតថា មួយណាបានអាប់ដេត (💵 អត្រា / 🥇 មាស / ⛽ ប្រេង)
+ *    និងមួយណា មិនប្តូរ ព្រមទាំងតម្លៃ ចាស់ -> ថ្មី (Δ)
  * ---------------------------------------------------------------------
  *  លក្ខខណ្ឌផ្ញើសារ Telegram (V10.5):
  *   1. ACLEDA ទិញ / លក់       : កើន ឬ ចុះ >= ${acledaBuy}៛ / >= ${acledaSell}៛
@@ -280,7 +283,7 @@ function checkFromAppAndSend() {
 }
 
 /**
- * ចុច Run មុខងារនេះ 1 ដង ដើម្បីតេស្តផ្ញើសារ V10.5 ទៅ Telegram ភ្លាមៗ
+ * ចុច Run មុខងារនេះ 1 ដង ដើម្បីតេស្តផ្ញើសារ V10.5 ទៅ Telegram ភ្លាមៗ (ទោះចុងសប្ដាហ៍ក៏ដោយ)
  */
 function testSendNow() {
   return runCheck_(true);
@@ -311,16 +314,52 @@ function resetSavedState() {
 }
 
 /**
- * ពិនិត្យទិន្នន័យដែលទាញបានពីកម្មវិធីក្នុង Logger ដោយមិនផ្ញើ Telegram
+ * ពិនិត្យទិន្នន័យ + ម៉ោងទីផ្សារបើក/បិទ ក្នុង Logger ដោយមិនផ្ញើ Telegram
  */
 function debugReadAppData() {
+  const marketStatus = getMarketStatusKh_(new Date());
   const state = loadState_();
   const res = fetchAppSnapshot_(state.lastKnown);
+  Logger.log('Market Status (ICT): ' + JSON.stringify(marketStatus));
   Logger.log(JSON.stringify(res ? res.snap : null, null, 2));
 }
 
 /* =====================================================================
- * CORE LOGIC (V10.5 + LockService + Per-Asset Baseline)
+ * MARKET HOURS GUARD (ICT / Asia/Phnom_Penh)
+ * - Forex       : ច័ន្ទ 04:00 -> សៅរ៍ 04:00 (សម្រាកប្រចាំថ្ងៃ អង្គារ-សុក្រ 04:00-05:00)
+ * - Gold & Oil  : ច័ន្ទ 05:00 -> សៅរ៍ 04:00 (សម្រាកប្រចាំថ្ងៃ អង្គារ-សុក្រ 04:00-05:00)
+ * - Weekend     : សៅរ៍ 04:00 -> ច័ន្ទ 04:00 (WEEKEND CLOSED)
+ * ===================================================================== */
+
+function getMarketStatusKh_(nowDate) {
+  const d = nowDate || new Date();
+  const isoDay = Number(Utilities.formatDate(d, CONFIG.TIMEZONE, 'u')); // 1=Mon ... 6=Sat, 7=Sun
+  const day = isoDay === 7 ? 0 : isoDay; // 0=Sun ... 6=Sat
+  const hour = Number(Utilities.formatDate(d, CONFIG.TIMEZONE, 'H'));
+  const minute = Number(Utilities.formatDate(d, CONFIG.TIMEZONE, 'm'));
+  const secOfWeek = day * 86400 + hour * 3600 + minute * 60;
+  const weekCloseSec = 6 * 86400 + 4 * 3600; // Sat 04:00 ICT
+
+  const fxClosed = secOfWeek < (1 * 86400 + 4 * 3600) || secOfWeek >= weekCloseSec;
+  const fxRollover = !fxClosed && day >= 2 && day <= 5 && hour === 4;
+
+  const comClosed = secOfWeek < (1 * 86400 + 5 * 3600) || secOfWeek >= weekCloseSec;
+  const comBreak = !comClosed && day >= 2 && day <= 5 && hour === 4;
+
+  const forexOpen = !fxClosed && !fxRollover;
+  const goldOpen = !comClosed && !comBreak;
+  const fuelOpen = !comClosed && !comBreak;
+
+  return {
+    forex: forexOpen,
+    gold: goldOpen,
+    fuel: fuelOpen,
+    weekendClosed: !forexOpen && !goldOpen && !fuelOpen,
+  };
+}
+
+/* =====================================================================
+ * CORE LOGIC (V10.5 + Weekend Guard + LockService + Per-Asset Banner)
  * ===================================================================== */
 
 function runCheck_(forceSend) {
@@ -331,6 +370,7 @@ function runCheck_(forceSend) {
   }
 
   try {
+    const marketStatus = getMarketStatusKh_(new Date());
     const state = loadState_();
     const isFirstRun = !state.lastAlerted;
     const result = fetchAppSnapshot_(state.lastKnown);
@@ -341,48 +381,62 @@ function runCheck_(forceSend) {
     }
 
     const snap = result.snap;
+    const serverWeekendClosed = Boolean(result.weekendClosed);
+    const effectiveMarket = {
+      forex: Boolean(marketStatus.forex && !serverWeekendClosed),
+      gold: Boolean(marketStatus.gold && !serverWeekendClosed),
+      fuel: Boolean(marketStatus.fuel && !serverWeekendClosed),
+      weekendClosed: Boolean(marketStatus.weekendClosed || serverWeekendClosed),
+    };
 
     // រក្សាទុក lastKnown សម្រាប់ជំនួសពេលមាន field ណាមួយ null នៅជុំក្រោយ
     state.lastKnown = mergeKnown_(state.lastKnown, snap);
 
-    // ពិនិត្យលក្ខខណ្ឌធៀបនឹង lastAlerted (ការពារករណីប្រែប្រួលតូចៗបូកសរុប)
+    // ពិនិត្យលក្ខខណ្ឌធៀបនឹង lastAlerted (ការពារករណីប្រែប្រួលតូចៗបូកសរុប + បិទចុងសប្ដាហ៍)
     const triggered = isFirstRun
-      ? { forex: [], gold: [], fuel: [], isBaseline: true }
-      : detectTriggers_(snap, state.lastAlerted);
+      ? { forex: [], gold: [], fuel: [], isBaseline: true, mocChanged: false }
+      : detectTriggers_(snap, state.lastAlerted, effectiveMarket);
 
-    const hasTrigger =
-      isFirstRun ||
-      forceSend ||
+    // បើជាជុំដំបូងនៅចុងសប្ដាហ៍ -> រក្សា baseline ស្ងាត់ៗ កុំផ្ញើសាររំខាន
+    if (isFirstRun && !forceSend && effectiveMarket.weekendClosed) {
+      state.lastAlerted = Object.assign({}, snap);
+      state.lastSentAt = state.lastSentAt || '';
+      saveState_(state);
+      Logger.log('🔴 ទីផ្សារបិទចុងសប្ដាហ៍ (WEEKEND CLOSED) — បានរក្សា Baseline ស្ងាត់ៗដោយមិនផ្ញើ Telegram');
+      return;
+    }
+
+    const hasAssetTrigger =
       triggered.forex.length > 0 ||
       triggered.gold.length > 0 ||
       triggered.fuel.length > 0;
 
+    // ការពារជាន់ 2: ចុងសប្ដាហ៍មិនផ្ញើដាច់ខាត លើកលែងតែ forceSend ឬមានសេចក្ដីប្រកាសប្រេង MoC ជុំថ្មី
+    if (!forceSend && !isFirstRun && effectiveMarket.weekendClosed && !triggered.mocChanged) {
+      saveState_(state);
+      Logger.log('🔴 ទីផ្សារបិទចុងសប្ដាហ៍ (WEEKEND CLOSED) — រំលងការផ្ញើ Telegram');
+      return;
+    }
+
+    const hasTrigger = isFirstRun || forceSend || hasAssetTrigger;
     if (!hasTrigger) {
       saveState_(state);
       Logger.log('ℹ️ គ្មានលក្ខខណ្ឌណាមួយប្រែប្រួលដល់កម្រិតទេ');
       return;
     }
 
-    const triggerLabels = []
-      .concat(triggered.forex || [])
-      .concat(triggered.gold || [])
-      .concat(triggered.fuel || []);
+    const bannerInfo = buildUpdateBannerInfo_(triggered, {
+      isFirstRun: isFirstRun,
+      forceSend: forceSend,
+      weekendClosed: effectiveMarket.weekendClosed,
+    });
 
     let sent = false;
 
-    // 1) ប្រើរបាយការណ៍ V10.5 ផ្ទាល់ពី Server (មាន Math, RSI, ICT, AI, News, AI Quota ដូចរូបភាព 100%)
+    // 1) ប្រើរបាយការណ៍ V10.5 ផ្ទាល់ពី Server (មាន Math, RSI, ICT, AI, News, AI Quota)
     if (result.previewMarkdown || result.previewPlain) {
-      const triggerBannerPlain =
-        isFirstRun
-          ? '🔔 របាយការណ៍ទីផ្សារដំបូង (កំណត់ចំណុចចាប់ផ្តើម)'
-          : triggerLabels.length > 0
-            ? '🔔 ដាស់តឿនប្រែប្រួល : ' + triggerLabels.join(' · ')
-            : forceSend
-              ? '🔔 របាយការណ៍តេស្តទីផ្សារ (V10.5)'
-              : '';
-
-      const mdText = injectTriggerLine_(result.previewMarkdown, triggerBannerPlain, true);
-      const plainText = injectTriggerLine_(result.previewPlain, triggerBannerPlain, false);
+      const mdText = injectUpdateBanner_(result.previewMarkdown, bannerInfo, true);
+      const plainText = injectUpdateBanner_(result.previewPlain, bannerInfo, false);
       sent = sendTelegramV105_(mdText, plainText);
     } else {
       // 2) Fallback: បង្កើតទម្រង់កាត V10.5 ក្នុង Apps Script ផ្ទាល់
@@ -394,7 +448,8 @@ function runCheck_(forceSend) {
         newsItems,
         result.analysis,
         result.hybridAiQuota,
-        { isFirstRun, forceSend }
+        bannerInfo,
+        { isFirstRun: isFirstRun, forceSend: forceSend }
       );
       sent = sendTelegramPlain_(message);
     }
@@ -432,13 +487,65 @@ function runCheck_(forceSend) {
       }
       state.lastSentAt = formatIctNow_();
       saveState_(state);
-      Logger.log('✅ បានផ្ញើ Telegram V10.5 ជោគជ័យ');
+      Logger.log('✅ បានផ្ញើ Telegram V10.5 ជោគជ័យ | អាប់ដេត: ' + bannerInfo.updatedShort);
     } else {
       saveState_(state);
     }
   } finally {
     lock.releaseLock();
   }
+}
+
+/* =====================================================================
+ * UPDATE BANNER BUILDER (បង្ហាញច្បាស់ 💵 អត្រា / 🥇 មាស / ⛽ ប្រេង)
+ * ===================================================================== */
+
+function buildUpdateBannerInfo_(triggered, opts) {
+  const updatedNames = [];
+  const unchangedNames = [];
+  const detailItems = [];
+
+  if (triggered.forex && triggered.forex.length > 0) {
+    updatedNames.push('💵 អត្រា');
+    detailItems.push('💵 អត្រា៖ ' + triggered.forex.join(' · '));
+  } else {
+    unchangedNames.push('💵 អត្រា');
+  }
+
+  if (triggered.gold && triggered.gold.length > 0) {
+    updatedNames.push('🥇 មាស');
+    detailItems.push('🥇 មាស៖ ' + triggered.gold.join(' · '));
+  } else {
+    unchangedNames.push('🥇 មាស');
+  }
+
+  if (triggered.fuel && triggered.fuel.length > 0) {
+    updatedNames.push('⛽ ប្រេង');
+    detailItems.push('⛽ ប្រេង៖ ' + triggered.fuel.join(' · '));
+  } else {
+    unchangedNames.push('⛽ ប្រេង');
+  }
+
+  const lines = [];
+  if (opts.isFirstRun) {
+    lines.push('📌 របាយការណ៍ដំបូង (កំណត់ចំណុចចាប់ផ្តើម) : 💵 អត្រា · 🥇 មាស · ⛽ ប្រេង');
+  } else if (updatedNames.length > 0) {
+    lines.push('✅ អាប់ដេតថ្មី : ' + updatedNames.join(' · '));
+    if (unchangedNames.length > 0) {
+      lines.push('⏭ មិនប្តូរ : ' + unchangedNames.join(' · '));
+    }
+    detailItems.forEach((item) => lines.push('🔔 ' + item));
+  } else if (opts.forceSend) {
+    lines.push(
+      '🧪 របាយការណ៍តេស្តដោយដៃ' + (opts.weekendClosed ? ' (ទីផ្សារបិទចុងសប្ដាហ៍)' : '')
+    );
+    lines.push('📌 បង្ហាញពេញលេញ : 💵 អត្រា · 🥇 មាស · ⛽ ប្រេង');
+  }
+
+  return {
+    lines: lines,
+    updatedShort: updatedNames.length > 0 ? updatedNames.join(', ') : 'ពេញលេញ/តេស្ត',
+  };
 }
 
 /* =====================================================================
@@ -506,6 +613,8 @@ function fetchAppSnapshot_(fallback) {
       mocAnnouncementUrl: fl.mocAnnouncementUrl || fb.mocAnnouncementUrl || '',
       fetchedAt: formatIctNow_(),
     },
+    weekendClosed: Boolean(json.weekendClosed),
+    marketsOpen: json.marketsOpen || null,
     analysis: json.analysis || null,
     hybridAiQuota: json.hybridAiQuota || null,
     previewMarkdown: previewFirst && previewFirst.markdown ? String(previewFirst.markdown) : '',
@@ -563,55 +672,65 @@ function fetchJson_(url) {
 }
 
 /* =====================================================================
- * TRIGGER DETECTION (V10.5 RULES + MoC 10-DAY CYCLE)
+ * TRIGGER DETECTION (V10.5 RULES + WEEKEND GUARD + MoC 10-DAY CYCLE)
  * ===================================================================== */
 
-function detectTriggers_(curr, prev) {
+function detectTriggers_(curr, prev, marketStatus) {
   const th = CONFIG.THRESHOLDS;
-  const out = { forex: [], gold: [], fuel: [], isBaseline: false };
+  const ms = marketStatus || { forex: true, gold: true, fuel: true, weekendClosed: false };
+  const out = { forex: [], gold: [], fuel: [], isBaseline: false, mocChanged: false };
 
-  // 1) ACLEDA ទិញ / លក់ ≥ 1៛, Forex USD/KHR ≥ 10៛
-  if (movedAtLeast_(curr.acledaBuy, prev.acledaBuy, th.ACLEDA_BUY_MIN_KHR)) {
-    out.forex.push('ACLEDA ទិញ (≥' + th.ACLEDA_BUY_MIN_KHR + '៛)');
-  }
-  if (movedAtLeast_(curr.acledaSell, prev.acledaSell, th.ACLEDA_SELL_MIN_KHR)) {
-    out.forex.push('ACLEDA លក់ (≥' + th.ACLEDA_SELL_MIN_KHR + '៛)');
-  }
-  if (movedAtLeast_(curr.interRate, prev.interRate, th.FOREX_MIN_KHR)) {
-    out.forex.push('Forex USD/KHR (≥' + th.FOREX_MIN_KHR + '៛)');
-  }
-
-  // 2) មាស Forex XAU/USD ≥ $50/oz
-  if (movedAtLeast_(curr.goldOz, prev.goldOz, th.GOLD_MIN_USD)) {
-    out.gold.push('មាសអន្តរជាតិ XAU/USD (≥$' + th.GOLD_MIN_USD + '/oz)');
+  // 1) ACLEDA ទិញ / លក់ ≥ 1៛, Forex USD/KHR ≥ 10៛ (តែពេលទីផ្សារបើកប៉ុណ្ណោះ)
+  if (ms.forex) {
+    if (movedAtLeast_(curr.acledaBuy, prev.acledaBuy, th.ACLEDA_BUY_MIN_KHR)) {
+      out.forex.push('ACLEDA ទិញ ' + fmtPrevCurr_(prev.acledaBuy, curr.acledaBuy, '៛', 0));
+    }
+    if (movedAtLeast_(curr.acledaSell, prev.acledaSell, th.ACLEDA_SELL_MIN_KHR)) {
+      out.forex.push('ACLEDA លក់ ' + fmtPrevCurr_(prev.acledaSell, curr.acledaSell, '៛', 0));
+    }
+    if (movedAtLeast_(curr.interRate, prev.interRate, th.FOREX_MIN_KHR)) {
+      out.forex.push('Forex ' + fmtPrevCurr_(prev.interRate, curr.interRate, '៛', 2));
+    }
   }
 
-  // 3) ប្រេង MoC កម្ពុជា — ពិនិត្យតែពេលមានសេចក្ដីប្រកាសជុំ 10 ថ្ងៃថ្មីប៉ុណ្ណោះ
+  // 2) មាស Forex XAU/USD ≥ $50/oz (តែពេលទីផ្សារបើកប៉ុណ្ណោះ)
+  if (ms.gold && movedAtLeast_(curr.goldOz, prev.goldOz, th.GOLD_MIN_USD)) {
+    out.gold.push('XAU/USD ' + fmtPrevCurr_(prev.goldOz, curr.goldOz, '$', 2, true));
+  }
+
+  // 3) ប្រេង MoC កម្ពុជា — ពិនិត្យតែពេលមានសេចក្ដីប្រកាសជុំ 10 ថ្ងៃថ្មីពិតប្រាកដ (មិនយក GlobalPetrolPrices fallback)
+  const isGppFallback = /globalpetrolprices/i.test(String(curr.khSource || ''));
   const hasUrlPair = Boolean(curr.mocAnnouncementUrl && prev.mocAnnouncementUrl);
-  const hasPeriodPair = Boolean(curr.khAsOf && prev.khAsOf);
   const sameUrl = hasUrlPair && curr.mocAnnouncementUrl === prev.mocAnnouncementUrl;
+  const hasPeriodPair = Boolean(curr.khAsOf && prev.khAsOf);
   const samePeriod = hasPeriodPair && String(curr.khAsOf).trim() === String(prev.khAsOf).trim();
   const isNewMocCycle =
-    (hasUrlPair && !sameUrl) || (hasPeriodPair && !samePeriod);
+    !isGppFallback &&
+    ((hasUrlPair && !sameUrl) || (!hasUrlPair && hasPeriodPair && !samePeriod));
 
-  if (isNewMocCycle && !sameUrl && !samePeriod) {
+  if (isNewMocCycle) {
     if (movedAtLeast_(curr.khEa92, prev.khEa92, th.MOC_FUEL_MIN_KHR)) {
-      out.fuel.push('សាំង EA92 MoC ជុំថ្មី (' + th.MOC_CYCLE_DAYS + ' ថ្ងៃ)');
+      out.fuel.push('សាំង EA92 MoC ' + fmtPrevCurr_(prev.khEa92, curr.khEa92, '៛', 0));
+      out.mocChanged = true;
     }
     if (movedAtLeast_(curr.khEa95, prev.khEa95, th.MOC_FUEL_MIN_KHR)) {
-      out.fuel.push('សាំង EA95 MoC ជុំថ្មី (' + th.MOC_CYCLE_DAYS + ' ថ្ងៃ)');
+      out.fuel.push('សាំង EA95 MoC ' + fmtPrevCurr_(prev.khEa95, curr.khEa95, '៛', 0));
+      out.mocChanged = true;
     }
     if (movedAtLeast_(curr.khDiesel, prev.khDiesel, th.MOC_FUEL_MIN_KHR)) {
-      out.fuel.push('ម៉ាស៊ូត MoC ជុំថ្មី (' + th.MOC_CYCLE_DAYS + ' ថ្ងៃ)');
+      out.fuel.push('ម៉ាស៊ូត MoC ' + fmtPrevCurr_(prev.khDiesel, curr.khDiesel, '៛', 0));
+      out.mocChanged = true;
     }
   }
 
-  // 4) ប្រេងអន្តរជាតិ Brent / WTI — កើន ឬ ចុះ ≥ $5/bbl
-  if (movedAtLeast_(curr.brent, prev.brent, th.OIL_BRENT_MIN_USD)) {
-    out.fuel.push('Brent (≥$' + th.OIL_BRENT_MIN_USD + '/bbl)');
-  }
-  if (movedAtLeast_(curr.wti, prev.wti, th.OIL_WTI_MIN_USD)) {
-    out.fuel.push('WTI (≥$' + th.OIL_WTI_MIN_USD + '/bbl)');
+  // 4) ប្រេងអន្តរជាតិ Brent / WTI — កើន ឬ ចុះ ≥ $5/bbl (តែពេលទីផ្សារបើកប៉ុណ្ណោះ)
+  if (ms.fuel) {
+    if (movedAtLeast_(curr.brent, prev.brent, th.OIL_BRENT_MIN_USD)) {
+      out.fuel.push('Brent ' + fmtPrevCurr_(prev.brent, curr.brent, '$', 2, true));
+    }
+    if (movedAtLeast_(curr.wti, prev.wti, th.OIL_WTI_MIN_USD)) {
+      out.fuel.push('WTI ' + fmtPrevCurr_(prev.wti, curr.wti, '$', 2, true));
+    }
   }
 
   return out;
@@ -622,36 +741,48 @@ function movedAtLeast_(curr, prev, minDelta) {
   return Number(Math.abs(curr - prev).toFixed(4)) >= minDelta;
 }
 
+function fmtPrevCurr_(prev, curr, unit, decimals, prefixUnit) {
+  const fmtV = (v) => {
+    const s = Number(v).toLocaleString('en-US', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
+    return prefixUnit ? unit + s : s + unit;
+  };
+  const diff = curr - prev;
+  const sign = diff > 0 ? '+' : '-';
+  const absStr = Math.abs(diff).toLocaleString('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  const dStr = sign + (prefixUnit ? unit + absStr : absStr + unit);
+  return fmtV(prev) + ' → ' + fmtV(curr) + ' (' + dStr + ')';
+}
+
 /* =====================================================================
  * TELEGRAM V10.5 FALLBACK BOX-CARD FORMATTER
  * ===================================================================== */
 
-function buildV105Message_(curr, prev, triggered, newsItems, analysis, aiQuota, opts) {
+function buildV105Message_(curr, prev, triggered, newsItems, analysis, aiQuota, bannerInfo, opts) {
   const p = prev || {};
   const an = analysis || {};
   const lines = [];
   const sessionLabel = an.session || 'ICT';
 
   lines.push('📊 របាយការណ៍សេដ្ឋកិច្ច & ICT V10.5  ·  ' + sessionLabel);
-
-  const triggerLabels = []
-    .concat(triggered.forex || [])
-    .concat(triggered.gold || [])
-    .concat(triggered.fuel || []);
-
-  if (opts.isFirstRun) {
-    lines.push('🔔 របាយការណ៍ទីផ្សារដំបូង (កំណត់ចំណុចចាប់ផ្តើម)');
-  } else if (opts.forceSend && triggerLabels.length === 0) {
-    lines.push('🔔 របាយការណ៍តេស្តទីផ្សារ (V10.5)');
-  } else if (triggerLabels.length > 0) {
-    lines.push('🔔 ដាស់តឿនប្រែប្រួល : ' + triggerLabels.join(' · '));
+  if (bannerInfo && Array.isArray(bannerInfo.lines) && bannerInfo.lines.length > 0) {
+    bannerInfo.lines.forEach((l) => lines.push(l));
   }
   lines.push('');
 
-  const showAllDetailed = opts.isFirstRun || (opts.forceSend && triggerLabels.length === 0);
-  const forexUpdated = showAllDetailed || triggered.forex.length > 0;
-  const goldUpdated = showAllDetailed || triggered.gold.length > 0;
-  const fuelUpdated = showAllDetailed || triggered.fuel.length > 0;
+  const hasAny =
+    (triggered.forex && triggered.forex.length > 0) ||
+    (triggered.gold && triggered.gold.length > 0) ||
+    (triggered.fuel && triggered.fuel.length > 0);
+  const showAllDetailed = opts.isFirstRun || (opts.forceSend && !hasAny);
+  const forexUpdated = showAllDetailed || (triggered.forex && triggered.forex.length > 0);
+  const goldUpdated = showAllDetailed || (triggered.gold && triggered.gold.length > 0);
+  const fuelUpdated = showAllDetailed || (triggered.fuel && triggered.fuel.length > 0);
 
   if (forexUpdated) lines.push(buildForexCardV105_(curr, p, an.forex, !showAllDetailed));
   if (goldUpdated) lines.push(buildGoldCardV105_(curr, p, an.gold, !showAllDetailed));
@@ -791,13 +922,21 @@ function escapeMdV2_(s) {
   return String(s).replace(/([_*\\[\\]()~\`>#+\\-=|{}.!\\\\])/g, '\\\\$1');
 }
 
-function injectTriggerLine_(reportText, bannerPlain, isMarkdown) {
+function injectUpdateBanner_(reportText, bannerInfo, isMarkdown) {
   if (!reportText) return '';
-  if (!bannerPlain || reportText.indexOf('🔔 ') !== -1) return reportText;
-  const idx = reportText.indexOf('\\n');
-  const line = isMarkdown ? escapeMdV2_(bannerPlain) : bannerPlain;
-  if (idx === -1) return reportText + '\\n' + line;
-  return reportText.slice(0, idx) + '\\n' + line + reportText.slice(idx);
+  const lines = bannerInfo && Array.isArray(bannerInfo.lines) ? bannerInfo.lines : [];
+  if (lines.length === 0) return reportText;
+
+  // ដកបន្ទាត់ "📌 របាយការណ៍ពេញលេញ" ចេញបើ Apps Script ដឹងច្បាស់ថាមានតែទ្រព្យខ្លះអាប់ដេត
+  const cleanReport = reportText
+    .replace(/^📌.*របាយការណ៍ពេញលេញ.*\\n?/gm, '')
+    .replace(/^✅.*អាប់ដេត.*\\n?/gm, '')
+    .replace(/^⏭.*មិនប្តូរ.*\\n?/gm, '');
+
+  const formattedLines = lines.map((l) => (isMarkdown ? escapeMdV2_(l) : l)).join('\\n');
+  const idx = cleanReport.indexOf('\\n');
+  if (idx === -1) return cleanReport + '\\n' + formattedLines;
+  return cleanReport.slice(0, idx) + '\\n' + formattedLines + cleanReport.slice(idx);
 }
 
 function sendTelegramV105_(markdownText, plainText) {
@@ -947,8 +1086,22 @@ export function buildAppPingerAppsScript(endpointUrl: string): string {
   return `// Paste into script.google.com -> Run setupTrigger() once
 const APP_CHECK_URL = '${safeUrl}';
 const STATE_KEY = 'TG_AUTO_STATE_V2';
+const TIMEZONE = 'Asia/Phnom_Penh';
+
+function isWeekendClosedKh_() {
+  const d = new Date();
+  const isoDay = Number(Utilities.formatDate(d, TIMEZONE, 'u')); // 1=Mon..7=Sun
+  const day = isoDay === 7 ? 0 : isoDay;
+  const hour = Number(Utilities.formatDate(d, TIMEZONE, 'H'));
+  const secOfWeek = day * 86400 + hour * 3600;
+  return secOfWeek < (1 * 86400 + 4 * 3600) || secOfWeek >= (6 * 86400 + 4 * 3600);
+}
 
 function pingAppTelegram() {
+  if (isWeekendClosedKh_()) {
+    Logger.log('🔴 WEEKEND CLOSED — skip ping');
+    return;
+  }
   const props = PropertiesService.getScriptProperties();
   const prevRaw = props.getProperty(STATE_KEY);
   const payload = prevRaw ? { prevState: JSON.parse(prevRaw) } : {};
@@ -962,6 +1115,11 @@ function pingAppTelegram() {
     const data = JSON.parse(res.getContentText());
     if (data && data.ok && data.state) {
       props.setProperty(STATE_KEY, JSON.stringify(data.state));
+    }
+    if (data && data.skippedReason === 'WEEKEND_CLOSED') {
+      Logger.log('🔴 Server confirmed WEEKEND CLOSED');
+    } else if (data && Array.isArray(data.updatedAssetsLabelsKm) && data.updatedAssetsLabelsKm.length > 0) {
+      Logger.log('✅ អាប់ដេត: ' + data.updatedAssetsLabelsKm.join(' · '));
     }
   }
 }

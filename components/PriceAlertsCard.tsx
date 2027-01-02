@@ -136,17 +136,36 @@ export default function PriceAlertsCard({
         value: x.value,
         label: ASSET_META[x.asset].km,
       }));
-    const snippet = `// GoldRateOil — Google Apps Script ONLY Telegram Sender
+    const snippet = `// GoldRateOil — Google Apps Script ONLY Telegram Sender (Weekend-Safe)
 const APP_CHECK_URL = '${endpoint}';
 const STATE_KEY = 'TG_AUTO_STATE_V2';
+const SENT_TARGETS_KEY = 'TG_SENT_TARGETS_V1';
+const TARGET_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 ម៉ោង
+const TIMEZONE = 'Asia/Phnom_Penh';
 const TARGETS = ${JSON.stringify(activeTargets, null, 2)};
 
+function isWeekendClosedKh_() {
+  const d = new Date();
+  const isoDay = Number(Utilities.formatDate(d, TIMEZONE, 'u'));
+  const day = isoDay === 7 ? 0 : isoDay;
+  const hour = Number(Utilities.formatDate(d, TIMEZONE, 'H'));
+  const secOfWeek = day * 86400 + hour * 3600;
+  return secOfWeek < (1 * 86400 + 4 * 3600) || secOfWeek >= (6 * 86400 + 4 * 3600);
+}
+
 function pingGoldRateOil() {
+  if (isWeekendClosedKh_()) {
+    Logger.log('🔴 WEEKEND CLOSED — រំលងការផ្ញើ');
+    return;
+  }
   const props = PropertiesService.getScriptProperties();
   const prevRaw = props.getProperty(STATE_KEY);
+  const sentMap = JSON.parse(props.getProperty(SENT_TARGETS_KEY) || '{}');
+  const now = Date.now();
+  const dueTargets = TARGETS.filter(t => !sentMap[t.id] || (now - sentMap[t.id]) >= TARGET_COOLDOWN_MS);
   const body = {
     prevState: prevRaw ? JSON.parse(prevRaw) : {},
-    targets: TARGETS,
+    targets: dueTargets,
   };
   const res = UrlFetchApp.fetch(APP_CHECK_URL, {
     method: 'post',
@@ -158,6 +177,10 @@ function pingGoldRateOil() {
     const data = JSON.parse(res.getContentText());
     if (data && data.ok && data.state) {
       props.setProperty(STATE_KEY, JSON.stringify(data.state));
+    }
+    if (data && Array.isArray(data.triggeredTargets) && data.triggeredTargets.length > 0) {
+      data.triggeredTargets.forEach(h => { sentMap[h.id] = now; });
+      props.setProperty(SENT_TARGETS_KEY, JSON.stringify(sentMap));
     }
   }
 }

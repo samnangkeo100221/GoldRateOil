@@ -834,11 +834,13 @@ async function runAutoCheckCore(options: {
   prevState?: AutoCheckState;
   chatId?: string;
   dryRun?: boolean;
+  includePreview?: boolean;
   force?: boolean;
   targets?: PriceTargetInput[];
 }) {
   const store = getTelegramStore();
   const dryRun = Boolean(options.dryRun);
+  const includePreview = Boolean(options.includePreview);
   const force = Boolean(options.force);
 
   const creds = resolveTelegramCredentials();
@@ -892,6 +894,7 @@ async function runAutoCheckCore(options: {
   ]);
   const goldOz = goldData.goldOz;
 
+  const allMarketsClosed = !fxOpen && !goldOpen && !fuelOpen;
   const messages: Array<{
     topic: 'summary' | 'forex' | 'gold' | 'gold_extreme' | 'fuel' | 'fuel_extreme';
     triggerNote?: string;
@@ -916,56 +919,61 @@ async function runAutoCheckCore(options: {
     next.initialized = true;
     next.updatedAt = formatIctNow();
 
-    messages.push({topic: 'summary', urgency: 'NORMAL'});
+    // Never spam initial baseline summary during weekend close unless manually forced.
+    if (force || !allMarketsClosed) {
+      messages.push({topic: 'summary', urgency: 'NORMAL'});
+    }
   } else {
-    // 1. FOREX: ACLEDA/NBC >= acledaStepKhr (default 1៛), International Forex >= forexStepKhr (default 5៛)
+    // 1. FOREX: only check while global Forex market is open (prevents weekend/rollover spam)
     const acledaStep = store.acledaStepKhr || FOREX_MIN_CHANGE_KHR;
     const forexStep = store.forexStepKhr || 5;
     const fxChangedLabels: string[] = [];
-    if (fx.acledaBuy !== null) {
-      if (typeof prev.acledaBuy !== 'number') {
-        next.acledaBuy = fx.acledaBuy;
-      } else if (isDiff(fx.acledaBuy, prev.acledaBuy, acledaStep)) {
-        fxChangedLabels.push(`ACLEDA ទិញ (≥${acledaStep}៛)`);
-        next.acledaBuy = fx.acledaBuy;
+    if (fxOpen) {
+      if (fx.acledaBuy !== null) {
+        if (typeof prev.acledaBuy !== 'number') {
+          next.acledaBuy = fx.acledaBuy;
+        } else if (isDiff(fx.acledaBuy, prev.acledaBuy, acledaStep)) {
+          fxChangedLabels.push(`ACLEDA ទិញ: ${fmtDelta(prev.acledaBuy, fx.acledaBuy, 0, '៛')}`);
+          next.acledaBuy = fx.acledaBuy;
+        }
       }
-    }
-    if (fx.acledaSell !== null) {
-      if (typeof prev.acledaSell !== 'number') {
-        next.acledaSell = fx.acledaSell;
-      } else if (isDiff(fx.acledaSell, prev.acledaSell, acledaStep)) {
-        fxChangedLabels.push(`ACLEDA លក់ (≥${acledaStep}៛)`);
-        next.acledaSell = fx.acledaSell;
+      if (fx.acledaSell !== null) {
+        if (typeof prev.acledaSell !== 'number') {
+          next.acledaSell = fx.acledaSell;
+        } else if (isDiff(fx.acledaSell, prev.acledaSell, acledaStep)) {
+          fxChangedLabels.push(`ACLEDA លក់: ${fmtDelta(prev.acledaSell, fx.acledaSell, 0, '៛')}`);
+          next.acledaSell = fx.acledaSell;
+        }
       }
-    }
-    if (fx.nbcRate !== null) {
-      if (typeof prev.nbcRate !== 'number') {
-        next.nbcRate = fx.nbcRate;
-      } else if (isDiff(fx.nbcRate, prev.nbcRate, acledaStep)) {
-        fxChangedLabels.push(`NBC (${fmtDelta(prev.nbcRate, fx.nbcRate, 0, '៛')})`);
-        next.nbcRate = fx.nbcRate;
+      if (fx.nbcRate !== null) {
+        if (typeof prev.nbcRate !== 'number') {
+          next.nbcRate = fx.nbcRate;
+        } else if (isDiff(fx.nbcRate, prev.nbcRate, acledaStep)) {
+          fxChangedLabels.push(`NBC: ${fmtDelta(prev.nbcRate, fx.nbcRate, 0, '៛')}`);
+          next.nbcRate = fx.nbcRate;
+        }
       }
-    }
-    if (fx.interRate !== null) {
-      if (typeof prev.interRate !== 'number') {
-        next.interRate = fx.interRate;
-      } else if (isDiff(fx.interRate, prev.interRate, forexStep)) {
-        fxChangedLabels.push(`Forex អន្តរជាតិ (≥${forexStep}៛)`);
-        next.interRate = fx.interRate;
+      if (fx.interRate !== null) {
+        if (typeof prev.interRate !== 'number') {
+          next.interRate = fx.interRate;
+        } else if (isDiff(fx.interRate, prev.interRate, forexStep)) {
+          fxChangedLabels.push(`Forex អន្តរជាតិ: ${fmtDelta(prev.interRate, fx.interRate, 2, '៛')}`);
+          next.interRate = fx.interRate;
+        }
       }
-    }
-    if (fxChangedLabels.length > 0) {
-      messages.push({
-        topic: 'forex',
-        urgency: 'NORMAL',
-        triggerNote: `អត្រាប្តូរប្រាក់ប្រែប្រួល: ${fxChangedLabels.join(' · ')}`,
-      });
+      if (fxChangedLabels.length > 0) {
+        messages.push({
+          topic: 'forex',
+          urgency: 'NORMAL',
+          triggerNote: `[💵 អត្រា] ${fxChangedLabels.join(' · ')}`,
+        });
+      }
     }
 
-    // 2. GOLD: standard step & EXTREME volatility alert
+    // 2. GOLD: only check while global Gold market is open (prevents weekend/daily-break spam)
     const goldStep = store.goldStepUsd;
     const goldExtreme = store.goldExtremeStepUsd;
-    if (goldOz !== null) {
+    if (goldOpen && goldOz !== null) {
       if (typeof prev.goldAnchorOz !== 'number') {
         next.goldAnchorOz = goldOz;
       } else {
@@ -977,7 +985,7 @@ async function runAutoCheckCore(options: {
             topic: 'gold_extreme',
             urgency: 'EXTREME',
             volatilityBadge: `មាស XAU/USD ${delta > 0 ? '📈 ហក់ឡើងខ្លាំង' : '📉 ធ្លាក់ចុះខ្លាំង'} $${absDelta.toFixed(2)}/oz (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`,
-            triggerNote: `មាសប្រែប្រួលខ្លាំងលើស ±$${goldExtreme}/oz៖ $${fmtNum(prev.goldAnchorOz, 2)} → $${fmtNum(goldOz, 2)} — សូមពិនិត្យ Stop-Loss និងគ្រប់គ្រងហានិភ័យ!`,
+            triggerNote: `[🥇 មាស] ប្រែប្រួលខ្លាំងលើស ±$${goldExtreme}/oz៖ $${fmtNum(prev.goldAnchorOz, 2)} → $${fmtNum(goldOz, 2)}`,
           });
           next.goldAnchorOz = goldOz;
           store.lastExtremeGoldAt = nowMs;
@@ -985,14 +993,14 @@ async function runAutoCheckCore(options: {
           messages.push({
             topic: 'gold',
             urgency: 'HIGH',
-            triggerNote: `មាសប្រែប្រួល ${delta > 0 ? 'ឡើង' : 'ចុះ'} $${absDelta.toFixed(2)}/oz (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%) | $${fmtNum(prev.goldAnchorOz, 2)} → $${fmtNum(goldOz, 2)}`,
+            triggerNote: `[🥇 មាស] ${delta > 0 ? 'ឡើង' : 'ចុះ'} $${absDelta.toFixed(2)}/oz (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%) | $${fmtNum(prev.goldAnchorOz, 2)} → $${fmtNum(goldOz, 2)}`,
           });
           next.goldAnchorOz = goldOz;
         }
       }
     }
 
-    // 3. OIL / FUEL: standard delta & EXTREME volatility ($/bbl OR Brent %)
+    // 3. OIL / FUEL: gate global Brent/WTI & daily % change strictly on fuelOpen
     const oilStep = store.oilStepUsd;
     const oilExtreme = store.oilExtremeStepUsd;
     const oilExtremePct = store.oilExtremePct;
@@ -1000,53 +1008,56 @@ async function runAutoCheckCore(options: {
     let isOilExtreme = false;
     let oilBadge: string | null = null;
 
-    if (oil.brent !== null && typeof prev.brent === 'number') {
-      const bDiff = Number((oil.brent - prev.brent).toFixed(2));
-      const bPct = prev.brent > 0 ? (bDiff / prev.brent) * 100 : 0;
-      if (Math.abs(bDiff) >= oilExtreme) {
-        isOilExtreme = true;
-        oilBadge = `ប្រេង Brent ${bDiff > 0 ? '📈 ហក់ឡើងខ្លាំង' : '📉 ធ្លាក់ចុះខ្លាំង'} $${Math.abs(bDiff).toFixed(2)}/bbl (${bPct >= 0 ? '+' : ''}${bPct.toFixed(2)}%)`;
-        oilDiffs.push(`Brent: ${fmtDelta(prev.brent, oil.brent, 2, '$')}`);
-        next.brent = oil.brent;
-      } else if (Math.abs(bDiff) >= oilStep) {
-        oilDiffs.push(`Brent: ${fmtDelta(prev.brent, oil.brent, 2, '$')}`);
+    if (fuelOpen) {
+      if (oil.brent !== null && typeof prev.brent === 'number') {
+        const bDiff = Number((oil.brent - prev.brent).toFixed(2));
+        const bPct = prev.brent > 0 ? (bDiff / prev.brent) * 100 : 0;
+        if (Math.abs(bDiff) >= oilExtreme) {
+          isOilExtreme = true;
+          oilBadge = `ប្រេង Brent ${bDiff > 0 ? '📈 ហក់ឡើងខ្លាំង' : '📉 ធ្លាក់ចុះខ្លាំង'} $${Math.abs(bDiff).toFixed(2)}/bbl (${bPct >= 0 ? '+' : ''}${bPct.toFixed(2)}%)`;
+          oilDiffs.push(`Brent: ${fmtDelta(prev.brent, oil.brent, 2, '$')}`);
+          next.brent = oil.brent;
+        } else if (Math.abs(bDiff) >= oilStep) {
+          oilDiffs.push(`Brent: ${fmtDelta(prev.brent, oil.brent, 2, '$')}`);
+          next.brent = oil.brent;
+        }
+      } else if (oil.brent !== null) {
         next.brent = oil.brent;
       }
-    } else if (oil.brent !== null) {
-      next.brent = oil.brent;
-    }
 
-    if (oil.wti !== null && typeof prev.wti === 'number') {
-      const wDiff = Number((oil.wti - prev.wti).toFixed(2));
-      const wPct = prev.wti > 0 ? (wDiff / prev.wti) * 100 : 0;
-      if (Math.abs(wDiff) >= oilExtreme) {
-        isOilExtreme = true;
-        oilBadge =
-          oilBadge ||
-          `ប្រេង WTI ${wDiff > 0 ? '📈 ហក់ឡើងខ្លាំង' : '📉 ធ្លាក់ចុះខ្លាំង'} $${Math.abs(wDiff).toFixed(2)}/bbl (${wPct >= 0 ? '+' : ''}${wPct.toFixed(2)}%)`;
-        oilDiffs.push(`WTI: ${fmtDelta(prev.wti, oil.wti, 2, '$')}`);
-        next.wti = oil.wti;
-      } else if (Math.abs(wDiff) >= oilStep) {
-        oilDiffs.push(`WTI: ${fmtDelta(prev.wti, oil.wti, 2, '$')}`);
+      if (oil.wti !== null && typeof prev.wti === 'number') {
+        const wDiff = Number((oil.wti - prev.wti).toFixed(2));
+        const wPct = prev.wti > 0 ? (wDiff / prev.wti) * 100 : 0;
+        if (Math.abs(wDiff) >= oilExtreme) {
+          isOilExtreme = true;
+          oilBadge =
+            oilBadge ||
+            `ប្រេង WTI ${wDiff > 0 ? '📈 ហក់ឡើងខ្លាំង' : '📉 ធ្លាក់ចុះខ្លាំង'} $${Math.abs(wDiff).toFixed(2)}/bbl (${wPct >= 0 ? '+' : ''}${wPct.toFixed(2)}%)`;
+          oilDiffs.push(`WTI: ${fmtDelta(prev.wti, oil.wti, 2, '$')}`);
+          next.wti = oil.wti;
+        } else if (Math.abs(wDiff) >= oilStep) {
+          oilDiffs.push(`WTI: ${fmtDelta(prev.wti, oil.wti, 2, '$')}`);
+          next.wti = oil.wti;
+        }
+      } else if (oil.wti !== null) {
         next.wti = oil.wti;
       }
-    } else if (oil.wti !== null) {
-      next.wti = oil.wti;
-    }
 
-    // Daily Brent % surge/drop alert (30-min cooldown)
-    if (
-      !isOilExtreme &&
-      typeof oil.brentChangePct === 'number' &&
-      Math.abs(oil.brentChangePct) >= oilExtremePct &&
-      nowMs - store.lastExtremeOilAt >= EXTREME_PCT_COOLDOWN_MS
-    ) {
-      isOilExtreme = true;
-      oilBadge = `ប្រេង Brent ប្រចាំថ្ងៃ ${oil.brentChangePct > 0 ? '📈 ហក់ឡើងខ្លាំង' : '📉 ធ្លាក់ចុះខ្លាំង'} ${oil.brentChangePct >= 0 ? '+' : ''}${oil.brentChangePct.toFixed(2)}%`;
-      oilDiffs.push(
-        `Brent % ថ្ងៃនេះ: ${oil.brentChangePct >= 0 ? '+' : ''}${oil.brentChangePct.toFixed(2)}%`
-      );
-      store.lastExtremeOilAt = nowMs;
+      // Daily Brent % surge/drop alert ONLY while market is open (prevents weekend 30-min loop!)
+      if (
+        !isOilExtreme &&
+        oilExtremePct > 0 &&
+        typeof oil.brentChangePct === 'number' &&
+        Math.abs(oil.brentChangePct) >= oilExtremePct &&
+        nowMs - store.lastExtremeOilAt >= EXTREME_PCT_COOLDOWN_MS
+      ) {
+        isOilExtreme = true;
+        oilBadge = `ប្រេង Brent ប្រចាំថ្ងៃ ${oil.brentChangePct > 0 ? '📈 ហក់ឡើងខ្លាំង' : '📉 ធ្លាក់ចុះខ្លាំង'} ${oil.brentChangePct >= 0 ? '+' : ''}${oil.brentChangePct.toFixed(2)}%`;
+        oilDiffs.push(
+          `Brent % ថ្ងៃនេះ: ${oil.brentChangePct >= 0 ? '+' : ''}${oil.brentChangePct.toFixed(2)}%`
+        );
+        store.lastExtremeOilAt = nowMs;
+      }
     }
 
     const khFuelStep = store.khFuelStepKhr || KH_FUEL_MIN_CHANGE_KHR;
@@ -1059,10 +1070,21 @@ async function runAutoCheckCore(options: {
       sameMocAnnouncement &&
       typeof oil.cacheVersion === 'number' &&
       oil.cacheVersion > (prev.mocCacheVersion ?? 0);
-    // Only alert on Cambodia MoC retail fuel changes when MoC actually publishes a NEW
-    // announcement URL (prevents noisy OCR bounce like 4300 -> 4100 -> 4300 on the same notice).
-    // When cacheVersion upgrades (e.g. switching to gemini-helium OCR v5), silently refresh baseline.
-    const canAlertKhFuel = !sameMocAnnouncement && !isCacheVersionUpgrade;
+    const isGppFallback = Boolean(
+      oil.khSource && /globalpetrolprices/i.test(oil.khSource)
+    );
+    // Only alert on Cambodia MoC retail fuel changes when MoC publishes a genuinely NEW
+    // verified announcement URL (prevents OCR bounce and weekend fallback spam).
+    const isVerifiedNewMocCycle = Boolean(
+      oil.mocAnnouncementUrl &&
+        prev.mocAnnouncementUrl &&
+        oil.mocAnnouncementUrl !== prev.mocAnnouncementUrl
+    );
+    const canAlertKhFuel =
+      !sameMocAnnouncement &&
+      !isCacheVersionUpgrade &&
+      !isGppFallback &&
+      isVerifiedNewMocCycle;
 
     if (oil.khEa92 !== null) {
       if (typeof prev.khEa92 !== 'number' || isCacheVersionUpgrade) {
@@ -1106,7 +1128,7 @@ async function runAutoCheckCore(options: {
         topic: isOilExtreme ? 'fuel_extreme' : 'fuel',
         urgency: isOilExtreme ? 'EXTREME' : 'HIGH',
         volatilityBadge: oilBadge,
-        triggerNote: `${isOilExtreme ? 'តម្លៃប្រេងប្រែប្រួលខ្លាំង' : 'តម្លៃប្រេងប្រែប្រួល'}: ${oilDiffs.join(' | ')}`,
+        triggerNote: `[⛽ ប្រេង] ${oilDiffs.join(' | ')}`,
       });
     }
 
@@ -1188,7 +1210,12 @@ async function runAutoCheckCore(options: {
     hybridState.lastSession = analysisSnap.session;
     if (!dryRun) {
       saveHybridAiState(hybridState);
-      if (prevSession && messages.length === 0 && specialEvents.isSpecial) {
+      if (
+        prevSession &&
+        messages.length === 0 &&
+        specialEvents.isSpecial &&
+        (!allMarketsClosed || isNewMocAnnouncement)
+      ) {
         messages.push({
           topic: 'summary',
           urgency: 'HIGH',
@@ -1247,27 +1274,39 @@ async function runAutoCheckCore(options: {
     text: string;
     markdown: string;
   }> = [];
-  if (messages.length > 0) {
-    const isSummaryOnly =
-      messages.length === 1 && messages[0].topic === 'summary';
+  const updatedAssetsOut: TelegramAssetKey[] = [];
+  const ASSET_SHORT_LABELS: Record<TelegramAssetKey, string> = {
+    forex: '💵 អត្រា',
+    gold: '🥇 មាស',
+    fuel: '⛽ ប្រេង',
+  };
 
-    const updatedAssets: TelegramAssetKey[] = [];
+  if (messages.length > 0 || (dryRun && includePreview)) {
+    const isPreviewFallback = messages.length === 0;
+    const isSummaryOnly =
+      isPreviewFallback ||
+      (messages.length === 1 && messages[0].topic === 'summary');
+
     if (!isSummaryOnly) {
       for (const m of messages) {
-        if (m.topic === 'forex' && !updatedAssets.includes('forex')) {
-          updatedAssets.push('forex');
+        if (m.topic === 'forex' && !updatedAssetsOut.includes('forex')) {
+          updatedAssetsOut.push('forex');
         } else if (
           (m.topic === 'gold' || m.topic === 'gold_extreme') &&
-          !updatedAssets.includes('gold')
+          !updatedAssetsOut.includes('gold')
         ) {
-          updatedAssets.push('gold');
+          updatedAssetsOut.push('gold');
         } else if (
           (m.topic === 'fuel' || m.topic === 'fuel_extreme') &&
-          !updatedAssets.includes('fuel')
+          !updatedAssetsOut.includes('fuel')
         ) {
-          updatedAssets.push('fuel');
+          updatedAssetsOut.push('fuel');
         }
       }
+    }
+
+    if (isPreviewFallback && newsItemsForReport.length === 0) {
+      newsItemsForReport = await fetchLiveNewsForReport();
     }
 
     const urgencyRank = {NORMAL: 0, HIGH: 1, EXTREME: 2};
@@ -1317,7 +1356,7 @@ async function runAutoCheckCore(options: {
       goldSeries: goldData.goldSeries,
       goldOhlc: goldData.goldOhlc,
       newsItems: newsItemsForReport,
-      updatedAssets: isSummaryOnly ? undefined : updatedAssets,
+      updatedAssets: isSummaryOnly ? undefined : updatedAssetsOut,
       triggerNote: combinedNotes.length > 0 ? combinedNotes.join(' | ') : undefined,
       urgency: combinedUrgency,
       volatilityBadge:
@@ -1328,9 +1367,11 @@ async function runAutoCheckCore(options: {
       nowMs,
     };
 
-    const topicLabel = isSummaryOnly
-      ? 'summary'
-      : messages.map((m) => m.topic).join('+');
+    const topicLabel = isPreviewFallback
+      ? 'preview'
+      : isSummaryOnly
+        ? 'summary'
+        : messages.map((m) => m.topic).join('+');
 
     formattedMessages = [
       {
@@ -1341,7 +1382,15 @@ async function runAutoCheckCore(options: {
     ];
   }
 
-  const targetHits = evaluatePriceTargets(options.targets, {
+  // Gate price-target alerts by asset market-open status to avoid weekend spam
+  const eligibleTargets = (Array.isArray(options.targets) ? options.targets : []).filter((t) => {
+    if (force) return true;
+    if (t.asset === 'gold_oz') return goldOpen;
+    if (t.asset === 'brent') return fuelOpen;
+    if (t.asset === 'ea92' || t.asset === 'diesel') return isNewMocAnnouncement;
+    return fxOpen;
+  });
+  const targetHits = evaluatePriceTargets(eligibleTargets, {
     goldOz,
     acledaBuy: fx.acledaBuy,
     acledaSell: fx.acledaSell,
@@ -1375,6 +1424,13 @@ async function runAutoCheckCore(options: {
       text: plain,
     });
   }
+
+  const triggeredCountReal = messages.length + targetHits.length;
+  const updatedAssetsLabelsKm = updatedAssetsOut.map((k) => ASSET_SHORT_LABELS[k]);
+  const skippedReason =
+    triggeredCountReal === 0 && allMarketsClosed && !force
+      ? 'WEEKEND_CLOSED'
+      : null;
 
   const sentResults: Array<{topic: string; ok: boolean; error?: string}> = [];
   if (!dryRun && formattedMessages.length > 0) {
@@ -1412,6 +1468,10 @@ async function runAutoCheckCore(options: {
       triggeredTargets: targetHits,
       dryRun,
       marketsOpen: {forex: fxOpen, gold: goldOpen, fuel: fuelOpen},
+      weekendClosed: allMarketsClosed,
+      skippedReason,
+      updatedAssets: updatedAssetsOut,
+      updatedAssetsLabelsKm,
       checkedAt,
       current: {
         forex: {
@@ -1457,8 +1517,8 @@ async function runAutoCheckCore(options: {
         },
       },
       geminiQuota: getGeminiQuotaStatus(),
-      triggeredCount: formattedMessages.length,
-      triggeredTopics,
+      triggeredCount: triggeredCountReal,
+      triggeredTopics: triggeredCountReal > 0 ? triggeredTopics : [],
       ...(dryRun ? {previewTexts: formattedMessages} : {}),
       sentResults,
       state: next,
@@ -1475,12 +1535,14 @@ async function handleAutoCheck(
     prevState?: AutoCheckState;
     chatId?: string;
     dryRun?: boolean;
+    includePreview?: boolean;
     force?: boolean;
     targets?: PriceTargetInput[];
   }
 ) {
   const sp = new URL(req.url).searchParams;
   const dryRun = body.dryRun ?? sp.get('dryRun') === '1';
+  const includePreview = body.includePreview ?? sp.get('includePreview') === '1';
   const force = body.force ?? sp.get('force') === '1';
   const customChatId =
     typeof body.chatId === 'string' && body.chatId.trim()
@@ -1502,6 +1564,7 @@ async function handleAutoCheck(
     prevState: body.prevState,
     chatId: customChatId,
     dryRun,
+    includePreview,
     force,
     targets: body.targets,
   });
@@ -1519,6 +1582,7 @@ export async function POST(req: NextRequest) {
       prevState?: AutoCheckState;
       chatId?: string;
       dryRun?: boolean;
+      includePreview?: boolean;
       force?: boolean;
       targets?: PriceTargetInput[];
     };

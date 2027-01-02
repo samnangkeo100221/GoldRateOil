@@ -966,6 +966,19 @@ export function buildTelegramReportV10(input: TelegramReportInput): string {
   }
 
   lines.push(`📊 របាយការណ៍សេដ្ឋកិច្ច & ICT V10.5  ·  ${m.sessionName}`);
+  const assetShortKm: Record<TelegramAssetKey, string> = {
+    forex: '💵 អត្រា',
+    gold: '🥇 មាស',
+    fuel: '⛽ ប្រេង',
+  };
+  if (m.detailedAssets.length > 0 && m.summaryAssets.length > 0) {
+    lines.push(
+      `✅ អាប់ដេត : ${m.detailedAssets.map((a) => assetShortKm[a]).join(' · ')}`,
+      `⏭ មិនប្តូរ : ${m.summaryAssets.map((a) => assetShortKm[a]).join(' · ')}`
+    );
+  } else {
+    lines.push('📌 របាយការណ៍ពេញលេញ : 💵 អត្រា · 🥇 មាស · ⛽ ប្រេង');
+  }
   if (input.triggerNote && input.triggerNote.trim()) {
     lines.push(`🔔 ${input.triggerNote.trim()}`);
   }
@@ -1271,6 +1284,21 @@ export function buildTelegramReportV10Markdown(input: TelegramReportInput): stri
   lines.push(
     `📊 ${mdBold('របាយការណ៍សេដ្ឋកិច្ច & ICT V10.5')}  ·  ${mdCode(m.sessionName)}`
   );
+  const assetShortKmMd: Record<TelegramAssetKey, string> = {
+    forex: '💵 អត្រា',
+    gold: '🥇 មាស',
+    fuel: '⛽ ប្រេង',
+  };
+  if (m.detailedAssets.length > 0 && m.summaryAssets.length > 0) {
+    lines.push(
+      `✅ ${mdBold('អាប់ដេត')} : ${mdBold(m.detailedAssets.map((a) => assetShortKmMd[a]).join(' · '))}`,
+      `⏭ ${mdBold('មិនប្តូរ')} : ${escapeMdV2(m.summaryAssets.map((a) => assetShortKmMd[a]).join(' · '))}`
+    );
+  } else {
+    lines.push(
+      `📌 ${mdBold('របាយការណ៍ពេញលេញ')} : ${escapeMdV2('💵 អត្រា · 🥇 មាស · ⛽ ប្រេង')}`
+    );
+  }
   if (input.triggerNote && input.triggerNote.trim()) {
     lines.push(`🔔 ${escapeMdV2(input.triggerNote.trim())}`);
   }
