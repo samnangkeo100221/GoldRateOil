@@ -24,9 +24,30 @@ export interface MacroTickerItem {
   pubDate?: string;
 }
 
+export type MarketBias = 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+
+export interface AssetNewsImpact {
+  bias: MarketBias;
+  noteKm: string;
+}
+
+export interface AiEconomicSummary {
+  executiveSummaryKm: string;
+  keyTakeawaysKm: string[];
+  marketImpacts: {
+    gold: AssetNewsImpact;
+    fx: AssetNewsImpact;
+    fuel: AssetNewsImpact;
+  };
+  modelUsed: string;
+}
+
+type AiErrorCode = 'NO_API_KEY' | 'QUOTA_EXCEEDED' | 'AUTH_ERROR' | 'UNAVAILABLE';
+
 interface MacroFeedCache {
   key: string;
   fetchedAt: number;
+  ttlMs: number;
   payload: MacroNewsResponse;
 }
 
@@ -35,14 +56,19 @@ export interface MacroNewsResponse {
   region: 'all' | 'cambodia' | 'global';
   query: string | null;
   grounded: boolean;
+  aiGenerated: boolean;
+  aiErrorCode?: AiErrorCode | null;
+  aiError?: string | null;
   summaryText: string;
+  aiSummary: AiEconomicSummary | null;
   tickerItems: MacroTickerItem[];
   sources: GroundedSource[];
   updatedAt: string;
   error?: string;
 }
 
-const CACHE_TTL_MS = 20 * 60 * 1000;
+const AI_CACHE_TTL_MS = 20 * 60 * 1000;
+const FALLBACK_CACHE_TTL_MS = 2 * 60 * 1000;
 const feedCache = new Map<string, MacroFeedCache>();
 const inFlightRequests = new Map<string, Promise<MacroNewsResponse>>();
 
@@ -91,6 +117,9 @@ function classifyImpact(text: string): 'UP' | 'DOWN' | 'NEUTRAL' {
     'bullish',
     'higher',
     'hike',
+    'ឡើង',
+    'កើន',
+    'ហក់',
   ];
   const down = [
     'drop',
@@ -106,11 +135,44 @@ function classifyImpact(text: string): 'UP' | 'DOWN' | 'NEUTRAL' {
     'weak',
     'bearish',
     'slow',
+    'ចុះ',
+    'ធ្លាក់',
+    'ថយ',
   ];
   let score = 0;
   for (const w of up) if (lower.includes(w)) score += 1;
   for (const w of down) if (lower.includes(w)) score -= 1;
   return score > 0 ? 'UP' : score < 0 ? 'DOWN' : 'NEUTRAL';
+}
+
+function normalizeBias(raw: string | undefined): MarketBias {
+  const v = (raw || '').toUpperCase().trim();
+  if (v === 'BULLISH' || v === 'UP') return 'BULLISH';
+  if (v === 'BEARISH' || v === 'DOWN') return 'BEARISH';
+  return 'NEUTRAL';
+}
+
+function detectAiErrorCode(err: unknown): {code: AiErrorCode; messageKm: string} {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  if (isQuotaExceededError(err) || /\b429\b|resource_exhausted|quota/i.test(msg)) {
+    return {
+      code: 'QUOTA_EXCEEDED',
+      messageKm:
+        'កូតា Gemini AI ពេញបណ្ដោះអាសន្ន (429) — កំពុងបង្ហាញព័ត៌មានសេដ្ឋកិច្ចផ្ទាល់ពី Google News RSS។ សូមសាកល្បងម្ដងទៀតបន្តិចទៀត ឬពិនិត្យផែនការ API ក្នុង Settings > Secrets។',
+    };
+  }
+  if (/\b401\b|\b403\b|permission_denied|api_key_invalid|invalid api key/i.test(msg)) {
+    return {
+      code: 'AUTH_ERROR',
+      messageKm:
+        'សូមពិនិត្យ API Key ក្នុង Settings > Secrets — កំពុងបង្ហាញព័ត៌មានផ្ទាល់ពី Google News RSS បណ្ដោះអាសន្ន។',
+    };
+  }
+  return {
+    code: 'UNAVAILABLE',
+    messageKm:
+      'សេវាសង្ខេប AI មិនអាចទាក់ទងបានបណ្ដោះអាសន្ន — កំពុងបង្ហាញព័ត៌មានសេដ្ឋកិច្ចផ្ទាល់ពី Google News RSS។',
+  };
 }
 
 async function fetchRssFallback(
@@ -230,6 +292,109 @@ function safeHostname(url: string): string {
   }
 }
 
+function parseGroundedOutput(
+  rawOutput: string,
+  sources: GroundedSource[],
+  region: 'all' | 'cambodia' | 'global'
+): {
+  summaryText: string;
+  aiSummary: AiEconomicSummary | null;
+  tickerItems: MacroTickerItem[];
+} {
+  const lines = rawOutput
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const summaryLines: string[] = [];
+  const keyTakeawaysKm: string[] = [];
+  const tickerItems: MacroTickerItem[] = [];
+  const impacts: AiEconomicSummary['marketImpacts'] = {
+    gold: {bias: 'NEUTRAL', noteKm: ''},
+    fx: {bias: 'NEUTRAL', noteKm: ''},
+    fuel: {bias: 'NEUTRAL', noteKm: ''},
+  };
+
+  let idx = 0;
+  for (const rawLine of lines) {
+    const clean = rawLine
+      .replace(/^[-*•]\s+/, '')
+      .replace(/\*\*/g, '')
+      .trim();
+    if (!clean) continue;
+
+    const impGold = clean.match(/^\[IMPACT_GOLD:\s*(UP|DOWN|BULLISH|BEARISH|NEUTRAL)\]\s*(.*)$/i);
+    if (impGold) {
+      impacts.gold = {bias: normalizeBias(impGold[1]), noteKm: impGold[2].trim()};
+      continue;
+    }
+    const impFx = clean.match(/^\[IMPACT_FX:\s*(UP|DOWN|BULLISH|BEARISH|NEUTRAL)\]\s*(.*)$/i);
+    if (impFx) {
+      impacts.fx = {bias: normalizeBias(impFx[1]), noteKm: impFx[2].trim()};
+      continue;
+    }
+    const impFuel = clean.match(/^\[IMPACT_FUEL:\s*(UP|DOWN|BULLISH|BEARISH|NEUTRAL)\]\s*(.*)$/i);
+    if (impFuel) {
+      impacts.fuel = {bias: normalizeBias(impFuel[1]), noteKm: impFuel[2].trim()};
+      continue;
+    }
+    const takeaway = clean.match(/^\[TAKEAWAY\]\s*(.*)$/i);
+    if (takeaway && takeaway[1].trim()) {
+      keyTakeawaysKm.push(takeaway[1].trim());
+      continue;
+    }
+
+    if (/^[-*•]\s+/.test(rawLine) || /^\[(KH|GLOBAL)\]/i.test(clean)) {
+      const isKh =
+        /^\[KH\]/i.test(clean) ||
+        /cambodia|កម្ពុជា|nbc|moc|riel|រៀល/i.test(clean);
+      const isGlobal = /^\[GLOBAL\]/i.test(clean);
+      const titleText = clean.replace(/^\[(KH|GLOBAL)\]\s*/i, '').trim();
+      if (!titleText) continue;
+
+      const src = sources[idx % Math.max(1, sources.length)];
+      tickerItems.push({
+        id: `grounded-${idx}-${Date.now()}`,
+        region:
+          region === 'cambodia'
+            ? 'CAMBODIA'
+            : region === 'global'
+              ? 'GLOBAL'
+              : isKh && !isGlobal
+                ? 'CAMBODIA'
+                : 'GLOBAL',
+        tag: isKh && !isGlobal ? 'កម្ពុជា' : 'ពិភពលោក',
+        title: titleText,
+        impact: classifyImpact(titleText),
+        sourceTitle: src?.title || (src?.url ? safeHostname(src.url) : 'Google Search'),
+        sourceUrl: src?.url || '',
+      });
+      idx++;
+    } else {
+      summaryLines.push(clean);
+    }
+  }
+
+  const executiveSummaryKm = summaryLines.join('\n').trim();
+  const hasStructured =
+    Boolean(executiveSummaryKm) ||
+    keyTakeawaysKm.length > 0 ||
+    Boolean(impacts.gold.noteKm || impacts.fx.noteKm || impacts.fuel.noteKm);
+
+  return {
+    summaryText: executiveSummaryKm,
+    aiSummary: hasStructured
+      ? {
+          executiveSummaryKm,
+          keyTakeawaysKm: keyTakeawaysKm.slice(0, 4),
+          marketImpacts: impacts,
+          modelUsed: 'gemini-helium',
+        }
+      : null,
+    tickerItems,
+  };
+}
+
 export async function GET(req: NextRequest) {
   const {searchParams} = new URL(req.url);
   const rawRegion = (searchParams.get('region') || 'all').toLowerCase();
@@ -240,7 +405,7 @@ export async function GET(req: NextRequest) {
 
   const cacheKey = `${region}::${rawQuery.toLowerCase()}`;
   const cached = feedCache.get(cacheKey);
-  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < cached.ttlMs) {
     return NextResponse.json({
       ...cached.payload,
       cached: true,
@@ -259,139 +424,217 @@ export async function GET(req: NextRequest) {
   }
 
   const task = (async (): Promise<MacroNewsResponse> => {
-  const apiKey = (
-    process.env.GEMINI_API_KEY ||
-    process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
-    ''
-  ).trim();
-  const quota = canCallGemini('macro_news');
-  let grounded = false;
-  let summaryText = '';
-  let sources: GroundedSource[] = [];
-  let tickerItems: MacroTickerItem[] = [];
+    const apiKey = (
+      process.env.GEMINI_API_KEY ||
+      process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
+      ''
+    ).trim();
+    const quota = canCallGemini('macro_news');
+    let grounded = false;
+    let aiGenerated = false;
+    let aiErrorCode: AiErrorCode | null = null;
+    let aiError: string | null = null;
+    let summaryText = '';
+    let aiSummary: AiEconomicSummary | null = null;
+    let sources: GroundedSource[] = [];
+    let tickerItems: MacroTickerItem[] = [];
 
-  if (apiKey && quota.allowed) {
-    try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
-      });
+    if (!apiKey) {
+      aiErrorCode = 'NO_API_KEY';
+      aiError =
+        'មិនទាន់មាន GEMINI_API_KEY ទេ — កំពុងបង្ហាញព័ត៌មានសេដ្ឋកិច្ចផ្ទាល់ពី Google News RSS។';
+    } else if (!quota.allowed) {
+      aiErrorCode = 'QUOTA_EXCEEDED';
+      aiError = `កូតា Gemini AI កំពុងសម្រាកបណ្ដោះអាសន្ន (${quota.retryAfterSec ?? 60}s) — កំពុងបង្ហាញព័ត៌មានផ្ទាល់ពី Google News RSS។`;
+    } else {
+      try {
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
+        });
 
-      const prompt = rawQuery
-        ? `Search the web for the latest verified macroeconomic and financial market news about: "${rawQuery}". Focus on impacts for Cambodia (USD/KHR, NBC, retail fuel, economy) and global markets (Gold XAU/USD, Fed, DXY, Brent/WTI oil) as relevant. Write a concise, factual summary in Khmer (keeping key symbols like USD/KHR, XAU/USD, CPI, Fed, Brent in English). On separate lines starting with "- ", list 3 to 5 crisp breaking headline bullets.`
-        : region === 'cambodia'
-          ? `Search the web for the latest verified macroeconomic and financial news in Cambodia (National Bank of Cambodia NBC exchange rate USD/KHR, Ministry of Commerce retail fuel prices, inflation, GDP, trade). Provide 1 short summary paragraph in Khmer followed by 5 crisp headline bullets starting with "- [KH] ".`
-          : region === 'global'
-            ? `Search the web for the latest verified global macroeconomic and financial market news (Federal Reserve rates, US CPI/NFP, USD/DXY, Gold XAU/USD, Brent/WTI crude oil, OPEC+). Provide 1 short summary paragraph in Khmer followed by 5 crisp headline bullets starting with "- [GLOBAL] ".`
-            : `Search the web for today's latest verified macroeconomic and financial news covering both Cambodia (NBC, USD/KHR, Ministry of Commerce fuel prices, economy) and global markets (Fed, US CPI, DXY, Gold XAU/USD, Brent/WTI oil, OPEC+). Provide 1 short summary paragraph in Khmer, then 3 crisp Cambodia headline bullets starting with "- [KH] " and 4 crisp global headline bullets starting with "- [GLOBAL] ".`;
+        const scopeDesc = rawQuery
+          ? `about "${rawQuery}", focusing on impacts for Cambodia (USD/KHR, NBC, retail fuel) and global markets (Gold XAU/USD, Fed, DXY, Brent/WTI oil)`
+          : region === 'cambodia'
+            ? 'in Cambodia (National Bank of Cambodia NBC exchange rate USD/KHR, Ministry of Commerce retail fuel prices, inflation, GDP, trade)'
+            : region === 'global'
+              ? 'in global macroeconomics and financial markets (Federal Reserve rates, US CPI/NFP, USD/DXY, Gold XAU/USD, Brent/WTI crude oil, OPEC+)'
+              : 'covering both Cambodia (NBC, USD/KHR, Ministry of Commerce fuel prices, economy) and global markets (Fed, US CPI, DXY, Gold XAU/USD, Brent/WTI oil, OPEC+)';
 
-      recordGeminiCall('macro_news');
-      const interaction = await ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
-        input: prompt,
-        tools: [{type: 'google_search'}],
-        store: false,
-      });
+        const prompt = `Search the web for the latest verified macroeconomic and financial market news ${scopeDesc}.
+Write strictly in clear, natural Khmer (keep ticker/acronym terms like USD/KHR, XAU/USD, NBC, MoC, Fed, CPI, DXY, Brent, WTI, OPEC+ in English, and use Latin digits 0-9). Never fabricate numbers.
 
-      const rawOutput = (interaction.output_text || '').trim();
-      sources = extractGroundedCitations(
-        interaction as Parameters<typeof extractGroundedCitations>[0]
-      );
-      grounded = Boolean(rawOutput && sources.length > 0);
+Follow this exact output format (no markdown bold **, no extra intro):
+First write 1 concise executive summary paragraph (2-3 sentences) in Khmer.
+Then write these 3 exact impact lines:
+[IMPACT_GOLD: BULLISH|BEARISH|NEUTRAL] 1 short sentence in Khmer explaining news impact on Gold XAU/USD
+[IMPACT_FX: BULLISH|BEARISH|NEUTRAL] 1 short sentence in Khmer explaining news impact on USD/KHR & ACLEDA
+[IMPACT_FUEL: BULLISH|BEARISH|NEUTRAL] 1 short sentence in Khmer explaining news impact on Brent/WTI & Cambodia fuel
+Then write 3 key takeaway lines starting with:
+[TAKEAWAY] 1 crisp insight in Khmer
+Then write ${rawQuery ? '4' : '3 Cambodia + 4 global'} headline bullets starting with "- [KH] " or "- [GLOBAL] " in concise Khmer.`;
 
-      if (rawOutput) {
-        const lines = rawOutput
-          .split('\n')
-          .map((l) => l.trim())
-          .filter(Boolean);
+        recordGeminiCall('macro_news');
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: prompt,
+          tools: [{type: 'google_search'}],
+          store: false,
+        });
 
-        const summaryLines: string[] = [];
-        let idx = 0;
+        const rawOutput = (interaction.output_text || '').trim();
+        sources = extractGroundedCitations(
+          interaction as Parameters<typeof extractGroundedCitations>[0]
+        );
+        grounded = Boolean(rawOutput && sources.length > 0);
 
-        for (const line of lines) {
-          if (/^[-*•]\s+/.test(line)) {
-            const clean = line.replace(/^[-*•]\s+/, '').trim();
-            const isKh =
-              /^\[KH\]/i.test(clean) ||
-              /cambodia|កម្ពុជា|nbc|moc|riel|រៀល/i.test(clean);
-            const isGlobal = /^\[GLOBAL\]/i.test(clean);
-            const titleText = clean
-              .replace(/^\[(KH|GLOBAL)\]\s*/i, '')
-              .replace(/\*\*/g, '')
-              .trim();
-            if (!titleText) continue;
-
-            const src = sources[idx % Math.max(1, sources.length)];
-            tickerItems.push({
-              id: `grounded-${idx}-${Date.now()}`,
-              region:
-                region === 'cambodia'
-                  ? 'CAMBODIA'
-                  : region === 'global'
-                    ? 'GLOBAL'
-                    : isKh && !isGlobal
-                      ? 'CAMBODIA'
-                      : 'GLOBAL',
-              tag: isKh && !isGlobal ? 'កម្ពុជា' : 'ពិភពលោក',
-              title: titleText,
-              impact: classifyImpact(titleText),
-              sourceTitle: src?.title || (src?.url ? safeHostname(src.url) : 'Google Search'),
-              sourceUrl: src?.url || '',
-            });
-            idx++;
-          } else {
-            summaryLines.push(line.replace(/\*\*/g, ''));
-          }
+        if (rawOutput) {
+          const parsed = parseGroundedOutput(rawOutput, sources, region);
+          summaryText = parsed.summaryText;
+          aiSummary = parsed.aiSummary;
+          tickerItems = parsed.tickerItems;
+          aiGenerated = Boolean(aiSummary);
         }
-        summaryText = summaryLines.join('\n').trim();
-      }
-    } catch (err) {
-      if (isQuotaExceededError(err)) {
-        recordGeminiQuotaError('macro_news', err);
-      }
-      // Fall back gracefully to verified live RSS headlines below
-    }
-  }
-
-  // Always supplement with live RSS headlines if tickerItems is empty (e.g., no key or parsing fallback)
-  if (tickerItems.length === 0) {
-    tickerItems = await fetchRssFallback(region);
-    if (!summaryText && tickerItems.length > 0) {
-      summaryText = rawQuery
-        ? `មិនអាចទាក់ទង Search Grounding បានបណ្ដោះអាសន្នទេ — កំពុងបង្ហាញព័ត៌មានចុងក្រោយពី RSS សម្រាប់ «${rawQuery}»។`
-        : 'កំពុងបង្ហាញព័ត៌មានម៉ាក្រូសេដ្ឋកិច្ចកម្ពុជា និងពិភពលោកផ្ទាល់ពី Google News RSS។';
-    }
-  }
-
-  // Merge RSS links into sources list only if grounded sources were empty
-  if (sources.length === 0 && tickerItems.length > 0) {
-    const seen = new Set<string>();
-    for (const t of tickerItems) {
-      if (t.sourceUrl && !seen.has(t.sourceUrl)) {
-        seen.add(t.sourceUrl);
-        sources.push({url: t.sourceUrl, title: t.sourceTitle});
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          recordGeminiQuotaError('macro_news', err);
+        }
+        const mapped = detectAiErrorCode(err);
+        aiErrorCode = mapped.code;
+        aiError = mapped.messageKm;
       }
     }
-  }
 
-  const payload: MacroNewsResponse = {
-    ok: true,
-    region,
-    query: rawQuery || null,
-    grounded,
-    summaryText,
-    tickerItems,
-    sources,
-    updatedAt: new Date().toISOString(),
-  };
+    // Supplement with verified live RSS headlines if tickerItems is empty
+    if (tickerItems.length === 0) {
+      tickerItems = await fetchRssFallback(region);
+    }
 
-  feedCache.set(cacheKey, {
-    key: cacheKey,
-    fetchedAt: Date.now(),
-    payload,
-  });
+    // If grounded search returned no AI summary and we didn't hit a quota/auth block, summarize the live RSS headlines with gemini-helium JSON output
+    if (
+      !aiSummary &&
+      tickerItems.length > 0 &&
+      apiKey &&
+      !aiErrorCode &&
+      canCallGemini('macro_news').allowed
+    ) {
+      try {
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
+        });
+        const headlinesBlock = tickerItems
+          .slice(0, 10)
+          .map((item, i) => `${i + 1}. [${item.region}] ${item.title} (${item.sourceTitle})`)
+          .join('\n');
 
-  return payload;
+        recordGeminiCall('macro_news');
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          system_instruction:
+            'You are a concise macroeconomic analyst writing in pure natural Khmer (keep ticker/acronym terms like USD/KHR, XAU/USD, NBC, MoC, Fed, CPI, DXY, Brent, WTI in English, Latin digits 0-9). Summarize ONLY the provided live headlines without inventing facts or prices.',
+          input: `Summarize these latest economic news headlines for a Cambodia market tracker dashboard:\n${headlinesBlock}`,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                executiveSummaryKm: {type: 'string'},
+                keyTakeawaysKm: {type: 'array', items: {type: 'string'}},
+                goldBias: {type: 'string', enum: ['BULLISH', 'BEARISH', 'NEUTRAL']},
+                goldNoteKm: {type: 'string'},
+                fxBias: {type: 'string', enum: ['BULLISH', 'BEARISH', 'NEUTRAL']},
+                fxNoteKm: {type: 'string'},
+                fuelBias: {type: 'string', enum: ['BULLISH', 'BEARISH', 'NEUTRAL']},
+                fuelNoteKm: {type: 'string'},
+              },
+              required: [
+                'executiveSummaryKm',
+                'keyTakeawaysKm',
+                'goldBias',
+                'goldNoteKm',
+                'fxBias',
+                'fxNoteKm',
+                'fuelBias',
+                'fuelNoteKm',
+              ],
+            },
+          },
+          store: false,
+        });
+
+        const parsedJson = JSON.parse((interaction.output_text || '{}').trim()) as {
+          executiveSummaryKm?: string;
+          keyTakeawaysKm?: string[];
+          goldBias?: string;
+          goldNoteKm?: string;
+          fxBias?: string;
+          fxNoteKm?: string;
+          fuelBias?: string;
+          fuelNoteKm?: string;
+        };
+
+        if (parsedJson.executiveSummaryKm) {
+          summaryText = parsedJson.executiveSummaryKm.trim();
+          aiSummary = {
+            executiveSummaryKm: summaryText,
+            keyTakeawaysKm: Array.isArray(parsedJson.keyTakeawaysKm)
+              ? parsedJson.keyTakeawaysKm.filter(Boolean).slice(0, 4)
+              : [],
+            marketImpacts: {
+              gold: {bias: normalizeBias(parsedJson.goldBias), noteKm: parsedJson.goldNoteKm || ''},
+              fx: {bias: normalizeBias(parsedJson.fxBias), noteKm: parsedJson.fxNoteKm || ''},
+              fuel: {bias: normalizeBias(parsedJson.fuelBias), noteKm: parsedJson.fuelNoteKm || ''},
+            },
+            modelUsed: 'gemini-helium',
+          };
+          aiGenerated = true;
+        }
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          recordGeminiQuotaError('macro_news', err);
+        }
+        const mapped = detectAiErrorCode(err);
+        aiErrorCode = mapped.code;
+        aiError = mapped.messageKm;
+      }
+    }
+
+    // Merge RSS links into sources list if grounded sources were empty
+    if (sources.length === 0 && tickerItems.length > 0) {
+      const seen = new Set<string>();
+      for (const t of tickerItems) {
+        if (t.sourceUrl && !seen.has(t.sourceUrl)) {
+          seen.add(t.sourceUrl);
+          sources.push({url: t.sourceUrl, title: t.sourceTitle});
+        }
+      }
+    }
+
+    const payload: MacroNewsResponse = {
+      ok: true,
+      region,
+      query: rawQuery || null,
+      grounded,
+      aiGenerated,
+      aiErrorCode,
+      aiError,
+      summaryText,
+      aiSummary,
+      tickerItems,
+      sources,
+      updatedAt: new Date().toISOString(),
+    };
+
+    feedCache.set(cacheKey, {
+      key: cacheKey,
+      fetchedAt: Date.now(),
+      ttlMs: aiGenerated ? AI_CACHE_TTL_MS : FALLBACK_CACHE_TTL_MS,
+      payload,
+    });
+
+    return payload;
   })();
 
   inFlightRequests.set(cacheKey, task);

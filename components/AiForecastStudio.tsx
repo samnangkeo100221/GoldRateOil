@@ -19,7 +19,7 @@ import {AssetForecast, MarketState} from '@/lib/indicators';
 
 interface AiForecastStudioProps {
   state: MarketState;
-  activePage: 'forex' | 'gold' | 'fuel' | 'info';
+  activePage: 'forex' | 'gold' | 'fuel' | 'news' | 'info';
   horizon: '24H' | '7D' | '30D';
   onChangeHorizon: (h: '24H' | '7D' | '30D') => void;
   aiLoading: boolean;

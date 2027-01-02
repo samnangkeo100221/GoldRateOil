@@ -12,6 +12,7 @@ import {
   Fuel,
   Globe,
   Landmark,
+  Newspaper,
   RefreshCw,
   ShieldAlert,
   SlidersHorizontal,
@@ -21,7 +22,7 @@ import {
 import {motion} from 'motion/react';
 import MarketChartsPanel from '@/components/MarketChartsPanel';
 import PriceAlertsCard from '@/components/PriceAlertsCard';
-import KhmerNewsFeedCard from '@/components/KhmerNewsFeedCard';
+import EconomicNewsPage from '@/components/EconomicNewsPage';
 import {AppLocale, UI_COPY} from '@/lib/i18n';
 
 const OZ_TO_TAEL = 37.5 / 31.1034768;
@@ -219,6 +220,7 @@ export function MarketDashboard({
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [ictTab, setIctTab] = useState<'gold' | 'forex' | 'fuel'>('gold');
+  const [view, setView] = useState<'overview' | 'news'>('overview');
 
   const fetchLive = useCallback(async (isManual = false) => {
     if (isManual) setRefreshing(true);
@@ -351,9 +353,51 @@ export function MarketDashboard({
             )}
           </div>
         </div>
+
+        {/* Dedicated Page Switcher: Market Overview | Economic News */}
+        <div className="border-t border-white/10 bg-slate-950/30">
+          <div
+            role="tablist"
+            aria-label={locale === 'km' ? 'ប្តូរទំព័រ' : 'Switch page'}
+            className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex items-center gap-2"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === 'overview'}
+              onClick={() => setView('overview')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                view === 'overview'
+                  ? 'bg-amber-400 text-slate-950 shadow-sm'
+                  : 'text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              <Activity className="h-3.5 w-3.5" />
+              <span>{locale === 'km' ? 'ទិដ្ឋភាពទីផ្សារ' : 'Market Overview'}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === 'news'}
+              onClick={() => setView('news')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                view === 'news'
+                  ? 'bg-sky-400 text-slate-950 shadow-sm'
+                  : 'text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              <Newspaper className="h-3.5 w-3.5" />
+              <span>{locale === 'km' ? 'ព័ត៌មានសេដ្ឋកិច្ច' : 'Economic News'}</span>
+            </button>
+          </div>
+        </div>
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-5 space-y-5">
+        {view === 'news' ? (
+          <EconomicNewsPage locale={locale} />
+        ) : (
+          <>
         {/* Session & Quota Strip */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-3">
@@ -819,8 +863,39 @@ export function MarketDashboard({
           }}
         />
 
-        {/* Daily Cambodia & Global News + AI Summary Feed */}
-        <KhmerNewsFeedCard locale={locale} />
+        {/* Compact Link Card to Dedicated Economic News Page */}
+        <section className="rounded-2xl border border-sky-200/80 dark:border-sky-800/60 bg-sky-50/70 dark:bg-sky-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400">
+              <Newspaper className="h-4.5 w-4.5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                {locale === 'km'
+                  ? 'ព័ត៌មានសេដ្ឋកិច្ចផ្លូវការ (ខ្មែរ និងអន្តរជាតិ)'
+                  : 'Official Economic & Commodity News'}
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                {locale === 'km'
+                  ? 'ប្រេង អង្ករ/ស្រូវ ជីកសិកម្ម ផលិតផលកសិកម្ម មាស និង USD/KHR — បកប្រែជាភាសាខ្មែរពីប្រភពផ្លូវការ'
+                  : 'Fuel, rice, fertilizer, agriculture, gold & USD/KHR — verified official sources translated to Khmer'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setView('news');
+              window.scrollTo({top: 0, behavior: 'smooth'});
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white px-3.5 py-2 text-xs font-bold transition-colors shrink-0 cursor-pointer"
+          >
+            <span>{locale === 'km' ? 'បើកទំព័រព័ត៌មាន' : 'Open News Page'}</span>
+            <ArrowUpRight className="h-3.5 w-3.5" />
+          </button>
+        </section>
+          </>
+        )}
 
         {/* Footer */}
         <footer className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[11px] text-slate-500 dark:text-slate-400">

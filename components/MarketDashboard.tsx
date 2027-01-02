@@ -75,6 +75,7 @@ import HistoricalPriceChart from '@/components/HistoricalPriceChart';
 import GoldTrendChart from '@/components/GoldTrendChart';
 import GoldForexChart from '@/components/GoldForexChart';
 import MacroNewsTicker from '@/components/MacroNewsTicker';
+import EconomicNewsPage from '@/components/EconomicNewsPage';
 import LivePriceTickerBar from '@/components/LivePriceTickerBar';
 import TelegramServerAutoCard from '@/components/TelegramServerAutoCard';
 import TelegramEasySetupCard, {
@@ -1799,7 +1800,7 @@ export default function MarketDashboard() {
             next.oilMinChangeUsd = 5;
             localStorage.setItem('kh_market_thresholds_v2_migrated', '1');
           }
-          if (['forex', 'gold', 'fuel', 'info'].includes(hashPage)) {
+          if (['forex', 'gold', 'fuel', 'news', 'info'].includes(hashPage)) {
             next.activePage = hashPage as MarketState['activePage'];
           }
           return next;
@@ -1818,7 +1819,7 @@ export default function MarketDashboard() {
   useEffect(() => {
     const onHash = () => {
       const hp = (window.location.hash || '').replace('#/', '');
-      if (['forex', 'gold', 'fuel', 'info'].includes(hp)) {
+      if (['forex', 'gold', 'fuel', 'news', 'info'].includes(hp)) {
         updateState((prev) => ({
           ...prev,
           activePage: hp as MarketState['activePage'],
@@ -3283,6 +3284,14 @@ export default function MarketDashboard() {
                   'text-slate-100 hover:bg-white/10 border-transparent',
               },
               {
+                id: 'news',
+                label: t('ព័ត៌មានសេដ្ឋកិច្ច', 'News'),
+                activeClass:
+                  'bg-sky-500 text-slate-950 font-extrabold shadow-md shadow-sky-500/30 border-sky-300',
+                idleClass:
+                  'text-slate-100 hover:bg-white/10 border-transparent',
+              },
+              {
                 id: 'info',
                 label: t('ផ្សេងៗ', 'More'),
                 activeClass:
@@ -3418,8 +3427,8 @@ export default function MarketDashboard() {
         />
       </header>
 
-      {/* Live Macroeconomic & Financial News Ticker with Search Grounding (Cambodia & Global) */}
-      <MacroNewsTicker />
+      {/* Live Macroeconomic & Financial News Ticker shown strictly on Economic News page */}
+      {state.activePage === 'news' && <MacroNewsTicker />}
 
       {/* Scrollable Control Toolbar (Theme, Language, View Mode, Auto-Refresh, Speech Sound, Chart Controls) */}
       <div className="bg-slate-100/90 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-800">
@@ -3682,7 +3691,7 @@ export default function MarketDashboard() {
           </div>
 
           {/* ROW 2: Single Horizontal Scrollable Row Combining Line/Candle + 1h/4h/1D/1M + ICT Toggles */}
-          {state.activePage !== 'info' && (
+          {state.activePage !== 'info' && state.activePage !== 'news' && (
             <div className="pt-1.5 border-t border-slate-200/80 dark:border-slate-800/80 flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
               {/* Group A: Line vs Candlestick */}
               <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 gap-0.5 shrink-0">
@@ -3832,7 +3841,8 @@ export default function MarketDashboard() {
           state.interRate === null &&
           state.goldOz === null &&
           state.brentOil === null &&
-          state.activePage !== 'info' && (
+          state.activePage !== 'info' &&
+          state.activePage !== 'news' && (
             <div
               aria-busy="true"
               className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5"
@@ -3861,7 +3871,7 @@ export default function MarketDashboard() {
           className="space-y-5"
         >
         {/* Compact Single-Countdown Market Bar (Open/Close Schedule Cards Auto-Hidden by Default) */}
-        {state.activePage !== 'info' &&
+        {state.activePage !== 'info' && state.activePage !== 'news' &&
           (() => {
             const sessionInfo = computeAssetMarketSession(
               state.activePage,
@@ -4215,7 +4225,7 @@ export default function MarketDashboard() {
         )}
 
         {/* Global Overview KPI Strip */}
-        {state.activePage !== 'info' && (
+        {state.activePage !== 'info' && state.activePage !== 'news' && (
           <section
             className={`grid gap-4 ${
               isMobileView ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-3'
@@ -4602,7 +4612,7 @@ export default function MarketDashboard() {
         )}
 
         {/* Charts & Technical Strategy Section */}
-        {state.activePage !== 'info' && (
+        {state.activePage !== 'info' && state.activePage !== 'news' && (
           <section
             className={`grid gap-4 ${
               isMobileView ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-2'
@@ -5103,9 +5113,9 @@ export default function MarketDashboard() {
               />
             </div>
 
-            {/* Strictly Isolated Per-Page Forecast & Market News / Price Drivers Section */}
-            <div className="lg:col-span-2 grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* Left Card: Advance Forecast & Key Price Drivers strictly for current page's asset */}
+            {/* Strictly Isolated Per-Page Forecast & Key Price Drivers (News moved to dedicated Economic News page) */}
+            <div className="lg:col-span-2">
+              {/* Advance Forecast & Key Price Drivers strictly for current page's asset */}
               <div className="rounded-xl p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
@@ -5249,133 +5259,6 @@ export default function MarketDashboard() {
                 )}
               </div>
 
-              {/* Right Card: Dedicated Khmer Economic Headlines Section (Strictly Filtered for Current Page) */}
-              <div className="rounded-xl p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
-                  <div className="flex items-center gap-2">
-                    <Newspaper className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
-                      {state.activePage === 'forex'
-                        ? t(
-                            'ព័ត៌មានសេដ្ឋកិច្ចជះឥទ្ធិពលលើអត្រាប្តូរប្រាក់ (USD/KHR & Fed)',
-                            'Khmer Economic Headlines: Exchange Rate & Monetary Events'
-                          )
-                        : state.activePage === 'gold'
-                          ? t(
-                              'ព័ត៌មានសេដ្ឋកិច្ចជះឥទ្ធិពលលើតម្លៃមាស (Spot Gold XAU/USD)',
-                              'Khmer Economic Headlines: Spot Gold & Bullion Events'
-                            )
-                          : t(
-                              'ព័ត៌មានសេដ្ឋកិច្ចជះឥទ្ធិពលលើតម្លៃប្រេង (Brent, WTI & OPEC+)',
-                              'Khmer Economic Headlines: Crude Oil, OPEC & Fuel Events'
-                            )}
-                    </h3>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={isLoadingNews}
-                    onClick={() => handleReloadNews(false)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 text-xs font-medium cursor-pointer shrink-0"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${isLoadingNews ? 'animate-spin' : ''}`}
-                    />
-                    <span>
-                      {isLoadingNews
-                        ? t('កំពុងទាញព័ត៌មាន...', 'Fetching...')
-                        : t('ទាញព័ត៌មានថ្មី (RSS)', 'Refresh News')}
-                    </span>
-                  </button>
-                </div>
-
-                {(() => {
-                  const targetTag =
-                    state.activePage === 'forex'
-                      ? 'អត្រាប្តូរប្រាក់'
-                      : state.activePage === 'gold'
-                        ? 'មាស XAU'
-                        : 'ប្រេងឥន្ធនៈ';
-                  const pageNews = state.newsItems.filter(
-                    (n) => n.tag === targetTag
-                  );
-                  return pageNews.length === 0 ? (
-                    <div className="py-6 text-xs sm:text-sm text-slate-500 leading-relaxed">
-                      {isLoadingNews
-                        ? t(
-                            'កំពុងទាញ និងបកប្រែព័ត៌មានសេដ្ឋកិច្ចផ្ទាល់ជាភាសាខ្មែរ...',
-                            'Pulling and translating live economic headlines into Khmer...'
-                          )
-                        : t(
-                            `មិនទាន់មានព័ត៌មានផ្ទាល់សម្រាប់ផ្នែក «${targetTag}» នៅឡើយទេ។ សូមចុចប៊ូតុង «ទាញព័ត៌មានថ្មី (RSS)» ខាងលើ។`,
-                            `No live news loaded for ${targetTag} yet. Click "Refresh News" above.`
-                          )}
-                    </div>
-                  ) : (
-                    <div className="divide-y divide-slate-200 dark:divide-slate-800">
-                      {pageNews.map((n, idx) => {
-                        const impactBadge =
-                          n.impact === 'UP'
-                            ? {
-                                label: t('ឥទ្ធិពលឡើងថ្លៃ', 'Bullish Impact'),
-                                cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
-                              }
-                            : n.impact === 'DOWN'
-                              ? {
-                                  label: t('ឥទ្ធិពលចុះថ្លៃ', 'Bearish Impact'),
-                                  cls: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
-                                }
-                              : {
-                                  label: t('ព្រឹត្តិការណ៍សំខាន់', 'Macro Event'),
-                                  cls: 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30',
-                                };
-                        return (
-                          <article key={idx} className="py-3 space-y-1.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                              <div className="flex flex-wrap items-center gap-1.5 text-slate-500 dark:text-slate-400">
-                                <span
-                                  className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${impactBadge.cls}`}
-                                >
-                                  {impactBadge.label}
-                                </span>
-                                {n.source && (
-                                  <span className="font-semibold text-slate-700 dark:text-slate-300">
-                                    {n.source}
-                                  </span>
-                                )}
-                                {n.pubDate && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <span className="font-mono">{n.pubDate}</span>
-                                  </>
-                                )}
-                              </div>
-                              {n.link && (
-                                <a
-                                  href={n.link}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
-                                >
-                                  <span>{t('ប្រភពដើម', 'Source')}</span>
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
-                              )}
-                            </div>
-                            <div className="text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100 leading-relaxed">
-                              {n.title}
-                            </div>
-                            {n.impactNoteKm && (
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                💡 {n.impactNoteKm}
-                              </div>
-                            )}
-                          </article>
-                        );
-                      })}
-                    </div>
-                  );
-                })()}
-              </div>
             </div>
 
             {/* Auto-recorded Asset Price History Table (Forex / Gold / Fuel EA92·EA95·Diesel) */}
@@ -5397,7 +5280,14 @@ export default function MarketDashboard() {
           </section>
         )}
 
-        {/* PAGE 4: Interactive Workspace Tabs (ឧបករណ៍ & ព័ត៌មាន) */}
+        {/* PAGE 4: Dedicated Official Economic & Commodity News (ព័ត៌មានសេដ្ឋកិច្ច) */}
+        {state.activePage === 'news' && (
+          <section className="space-y-4">
+            <EconomicNewsPage locale={lang === 'en' ? 'en' : 'km'} />
+          </section>
+        )}
+
+        {/* PAGE 5: Interactive Workspace Tabs (ឧបករណ៍ & ព័ត៌មាន) */}
         {state.activePage === 'info' && (
           <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden">
             {/* Functional Segmented Tab Bar */}
@@ -6561,125 +6451,34 @@ export default function MarketDashboard() {
             {/* Tab 6: Economic News & Risk Breakdown */}
             {activeInfoTab === 'news' && (
               <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <div className="space-y-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Newspaper className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                      <h3 className="text-sm font-semibold">
+                <div className="space-y-3.5 rounded-xl border border-sky-200 dark:border-sky-800/60 bg-sky-50/70 dark:bg-sky-950/30 p-5 flex flex-col justify-between">
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2 text-sky-700 dark:text-sky-300">
+                      <Newspaper className="w-4 h-4 shrink-0" />
+                      <h3 className="text-sm font-bold">
                         {t(
-                          'ព័ត៌មានសេដ្ឋកិច្ចជាភាសាខ្មែរ (មាស ដុល្លារ និងប្រេងឥន្ធនៈ)',
-                          'Khmer Economic Headlines (Gold, USD & Oil)'
+                          'ព័ត៌មានសេដ្ឋកិច្ចផ្លូវការបានប្តូរទៅទំព័រថ្មីហើយ',
+                          'Official Economic News Moved to Dedicated Page'
                         )}
                       </h3>
                     </div>
-                    <button
-                      type="button"
-                      disabled={isLoadingNews}
-                      onClick={() => handleReloadNews(false)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 text-xs font-medium cursor-pointer"
-                    >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 ${isLoadingNews ? 'animate-spin' : ''}`}
-                      />
-                      <span>
-                        {isLoadingNews
-                          ? t('កំពុងទាញ...', 'Fetching...')
-                          : t('ទាញព័ត៌មានផ្ទាល់ (RSS)', 'Refresh RSS')}
-                      </span>
-                    </button>
+                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                      {t(
+                        'ព័ត៌មានខ្មែរ និងអន្តរជាតិពីប្រភពផ្លូវការ (ប្រេង អង្ករ/ស្រូវ ជីកសិកម្ម ផលិតផលកសិកម្ម មាស និង USD/KHR) ត្រូវបានប្រមូលផ្តុំ និងបកប្រែជាភាសាខ្មែរនៅក្នុងទំព័រ «ព័ត៌មានសេដ្ឋកិច្ច» តែមួយគត់។',
+                        'Verified Cambodian and global official news covering fuel, rice, fertilizer, agriculture, gold, and USD/KHR is now organized in the dedicated Economic News page.'
+                      )}
+                    </p>
                   </div>
-
-                  {/* Category Filter Buttons */}
-                  <div className="flex flex-wrap gap-1.5">
-                    {(
-                      [
-                        {id: 'ALL', label: t('ទាំងអស់', 'All')},
-                        {
-                          id: 'អត្រាប្តូរប្រាក់',
-                          label: t('💱 អត្រាប្តូរប្រាក់', '💱 Forex'),
-                        },
-                        {id: 'មាស XAU', label: t('🥇 មាស XAU', '🥇 Gold')},
-                        {
-                          id: 'ប្រេងឥន្ធនៈ',
-                          label: t('⛽ ប្រេងឥន្ធនៈ', '⛽ Fuel & Oil'),
-                        },
-                      ] as const
-                    ).map((cat) => (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => setNewsFilterTag(cat.id)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
-                          newsFilterTag === cat.id
-                            ? 'bg-blue-600 text-white border-blue-500'
-                            : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                        }`}
-                      >
-                        {cat.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="divide-y divide-slate-200 dark:divide-slate-800">
-                    {(() => {
-                      const filteredNews =
-                        newsFilterTag === 'ALL'
-                          ? state.newsItems
-                          : state.newsItems.filter(
-                              (n) => n.tag === newsFilterTag
-                            );
-                      return filteredNews.length === 0 ? (
-                        <div className="py-6 text-xs sm:text-sm text-slate-500">
-                          {isLoadingNews
-                            ? 'កំពុងទាញ និងបកប្រែព័ត៌មានសេដ្ឋកិច្ចផ្ទាល់ជាភាសាខ្មែរ...'
-                            : 'មិនទាន់មានទិន្នន័យព័ត៌មានទេ — សូមចុចប៊ូតុង «ទាញព័ត៌មានផ្ទាល់ (RSS)» ដើម្បីទាញព័ត៌មានថ្មីៗ។'}
-                        </div>
-                      ) : (
-                        filteredNews.map((n, idx) => (
-                          <div key={idx} className="py-3 space-y-1.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-semibold text-blue-600 dark:text-blue-400">
-                                  {n.tag}
-                                </span>
-                                {n.source && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <span>{n.source}</span>
-                                  </>
-                                )}
-                                {n.pubDate && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <span className="font-mono">{n.pubDate}</span>
-                                  </>
-                                )}
-                              </div>
-                              {n.link && (
-                                <a
-                                  href={n.link}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
-                                >
-                                  <span>{t('ប្រភពដើម', 'Source')}</span>
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
-                              )}
-                            </div>
-                            <div className="text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100">
-                              {n.title}
-                            </div>
-                            {n.impactNoteKm && (
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                💡 {n.impactNoteKm}
-                              </div>
-                            )}
-                          </div>
-                        ))
-                      );
-                    })()}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectPage('news')}
+                    className="inline-flex items-center justify-center gap-2 self-start rounded-lg bg-sky-600 hover:bg-sky-500 text-white px-4 py-2 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    <Newspaper className="w-3.5 h-3.5" />
+                    <span>
+                      {t('បើកទំព័រព័ត៌មានសេដ្ឋកិច្ច', 'Open Economic News Page')}
+                    </span>
+                  </button>
                 </div>
 
                 <div className="space-y-3">

@@ -126,7 +126,7 @@ export interface MarketState {
   chartType: 'line' | 'candlestick';
   viewMode: 'desktop' | 'mobile';
   language: 'km' | 'en';
-  activePage: 'forex' | 'gold' | 'fuel' | 'info';
+  activePage: 'forex' | 'gold' | 'fuel' | 'news' | 'info';
   timeframe: '1h' | '4h' | '1d' | '1w' | '1M' | '1y';
   ictEnabled: boolean;
   ictShowSweep: boolean;
